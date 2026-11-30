@@ -1,66 +1,129 @@
 #pragma once
 #include <Arduino.h>
-#include <Wire.h>
 #include <SPI.h>
 #include <RadioLib.h>
 #include <TinyGPSPlus.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 #include "HardwareConfig.h"
 #include "SpectrumTypes.h"
 
 class SensorManager {
 public:
-    static constexpr size_t MAX_SOURCES = 24;
+    static constexpr size_t MAX_SOURCES = 28;
 
     SensorManager();
 
-    // Initialize integrated buses, auto-probe Rear Caps & Grove/I2C sensors,
-    // and automatically configure scannable sources
+    // Initialize buses, calibrate IMU bias, auto-probe Caps/Grove/Mic/NFC, and launch Core 0 worker
     void begin();
 
-    // Full hardware auto-detection (called at boot and on-demand via 'A')
+    // Core 1 real-time service (~100 Hz 3D tilt-compensated IMU, keyboard IRQ watchdog, Sonar click)
+    void updateCore1(uint32_t nowMs);
+
+    // Core 0 acquisition step (called automatically by Core 0 FreeRTOS task; public for testing)
+    void runAcquisitionStep(uint32_t nowMs);
+
+    // Cross-core mutex for M5.In_I2C (I2C_NUM_1 G8/G9: shared by TCA8418, BMI270, ES8311, PORT.A)
+    void lockInI2C();
+    void unlockInI2C();
+
+    // Thread-safe UI snapshot & command methods (safe to call from Core 1 UI at any time)
+    void getUiSnapshot(ModuleConfig& outMods, FilterConfig& outFilt,
+                       EnvironmentState& outEnv, SignalSource outSources[],
+                       size_t& outFilteredCount) const;
+
+    void requestAutoDetect();
+    void requestRearCap(RearCapMode mode);
+    void requestZeroHeadingAndCalibrate();
+    void clearSources();
+
+    // Synchronous hardware auto-detection (used during boot or inside Core 0 worker)
     void autoDetectHardware();
-
-    // Non-blocking periodic acquisition across all enabled modules
-    void update(uint32_t nowMs);
-
-    // Hardware module & Rear Cap switching (safe SPI/UART/GPIO reconfiguration)
     void setRearCap(RearCapMode mode, bool autoConfigureSubmodules = true);
     void rescanExternalSensors(bool autoConfigureEnableFlags = false);
     void reconfigureGrovePins();
-    void zeroHeading();
-    void clearSources();
 
-    // Domain availability & smart band cycling (cycles only active/detected sources)
+    // Domain availability & smart band cycling
     bool    isDomainScannable(SignalDomain d) const;
     uint8_t countScannableDomains() const;
     uint8_t countDetectedModules() const;
     void    syncActiveDomain();
     void    cycleDomainFilter(int dir = +1);
 
-    // Frequency & band filter controls
+    // Thread-safe filter & module controls from Core 1 UI
+    void cycleWifiMode();
+    void toggleModuleById(int moduleIdx);
+    void toggleAutoSquelch();
+    void adjustSquelch(int dir);
+    void adjustWifiChannel(int dir);
+    void adjustPathLoss(int dir);
+    void toggleSubGhzSweep();
     void cycleSubGhzPreset(int dir = +1);
     void selectSubGhzPreset(SubGhzPreset preset);
-    void stepFrequency(int dir); // -1 or +1
+    void stepFrequency(int dir);
     void cycleRadarRange();
+    void setScanPaused(bool paused);
+    void resetDomainToAll();
 
-    // Accessors for UI
-    ModuleConfig&            modules()             { return _mods; }
-    const ModuleConfig&      modules() const       { return _mods; }
-    FilterConfig&            filters()             { return _filt; }
-    const FilterConfig&      filters() const       { return _filt; }
-    const EnvironmentState&  environment() const   { return _env; }
-    const SignalSource*      sources() const       { return _sources; }
+    // Direct accessors (for read-only boot summary or single-thread tests)
+    const ModuleConfig&     modules() const     { return _mods; }
+    const FilterConfig&     filters() const     { return _filt; }
+    const EnvironmentState& environment() const { return _env; }
+    const SignalSource*     sources() const     { return _sources; }
 
-    // Count & retrieve filtered sources sorted by distance (closest first)
     size_t getFilteredSources(const SignalSource* outList[], size_t maxCount) const;
 
+    // Internal callback hooks used by ESP-IDF Wi-Fi Promiscuous & NimBLE async callbacks
+    void pushRfCallbackEvent(uint32_t uid, SignalDomain dom, const char* label, bool hasRealName,
+                             uint8_t channel, float freqMHz, int8_t rssiDbm, int8_t refRssiAt1m,
+                             int8_t hwNoiseFloorDbm, uint16_t pktBytes, bool isHighRateCandidate);
+
 private:
+    struct RfRingEvent {
+        uint32_t     uid;
+        SignalDomain domain;
+        char         label[18];
+        bool         hasRealName;
+        bool         highRateCandidate;
+        uint8_t      channel;
+        float        freqMHz;
+        int8_t       rssiDbm;
+        int8_t       refRssiAt1m;
+        uint16_t     pktBytes;
+        uint32_t     timestampMs;
+    };
+
+    static constexpr size_t RF_RING_SIZE = 64;
+
+    mutable SemaphoreHandle_t _inI2cMutex = nullptr;
+    mutable SemaphoreHandle_t _stateMutex = nullptr;
+    TaskHandle_t              _workerTask = nullptr;
+
     ModuleConfig     _mods;
     FilterConfig     _filt;
     EnvironmentState _env;
     SignalSource     _sources[MAX_SOURCES];
 
-    // RadioLib instances (allocated dynamically based on selected Rear Cap)
+    // Deferred hardware commands from Core 1 UI -> Core 0 Worker
+    volatile bool        _pendingAutoDetect   = false;
+    volatile bool        _pendingCapChange    = false;
+    volatile RearCapMode _pendingCapMode      = RearCapMode::NONE;
+    volatile bool        _pendingGroveReconf  = false;
+    volatile bool        _pendingWifiSync     = false;
+    volatile bool        _pendingBleSync      = false;
+    volatile bool        _pendingAudioSync    = false;
+    volatile bool        _pendingFreqSync     = false;
+    volatile bool        _pendingImuCalib     = false;
+
+    // Lock-free/spinlock RF packet ring buffer fed by Wi-Fi Promiscuous & NimBLE callbacks
+    RfRingEvent      _rfRing[RF_RING_SIZE];
+    volatile uint8_t _rfHead             = 0;
+    volatile uint8_t _rfTail             = 0;
+    volatile uint32_t _wifiPktCounter    = 0;
+    volatile int8_t   _latestHwNoiseDbm  = -96;
+
+    // RadioLib instances (owned exclusively by Core 0 after boot)
     Module*  _radioMod = nullptr;
     CC1101*  _cc1101   = nullptr;
     SX1262*  _sx1262   = nullptr;
@@ -68,67 +131,103 @@ private:
     // UART1 for Cap LoRa-1262 GNSS or Grove HLK-LD2410 24GHz Radar
     HardwareSerial _extSerial;
     TinyGPSPlus    _gps;
+    char           _nmeaLine[96] = {0};
+    uint8_t        _nmeaPos      = 0;
 
-    // Track which I2C bus hosts each detected external I2C sensor (false = M5.In_I2C G8/G9, true = Wire1 G2/G1)
-    bool _uvOnWire1   = false;
-    bool _tmosOnWire1 = false;
-    bool _tofOnWire1  = false;
+    // Track whether each external I2C sensor lives on M5.In_I2C (false: G8/G9) or M5.Ex_I2C (true: G2/G1)
+    bool _uvOnExI2C     = false;
+    bool _tmosOnExI2C   = false;
+    bool _tofOnExI2C    = false;
     bool _irIsrAttached = false;
+    bool _promiscActive = false;
+    bool _wifiScanRunning = false;
+    bool _micCapturing  = false;
+    bool _spkActive     = true;
 
-    // Timing & state
-    uint32_t _lastImuMs       = 0;
-    uint32_t _lastWifiTrigMs  = 0;
-    uint32_t _lastBleScanMs   = 0;
-    uint32_t _lastSubGhzMs    = 0;
-    uint32_t _lastNfcMs       = 0;
-    uint32_t _lastOpticalMs   = 0;
-    uint32_t _lastEnvEvalMs   = 0;
-    uint32_t _lastPruneMs     = 0;
-    uint32_t _lastAudioMs     = 0;
-    uint8_t  _sweepIndex      = 0;
-    bool     _wifiScanRunning = false;
+    // 3D Tilt-Compensated IMU state (Core 1)
+    float    _gyroBias[3]       = {0.0f, 0.0f, 0.0f};
+    float    _gravityVec[3]     = {0.0f, 0.0f, 1.0f};
+    bool     _gravityInit       = false;
+    uint32_t _stillStartMs      = 0;
+    uint32_t _lastImuMs         = 0;
+    uint32_t _kbLowSinceMs      = 0;
+    uint8_t  _lastKbPressedCnt  = 0;
 
-    // Internal I2C & SPI helpers (dual-bus aware: System I2C G8/G9 + Grove Wire1 G2/G1)
+    // Core 0 acquisition timers & buffers
+    uint32_t _lastHopMs         = 0;
+    uint32_t _lastWifiTrigMs    = 0;
+    uint32_t _lastPktRateMs     = 0;
+    uint32_t _lastSubGhzMs      = 0;
+    uint32_t _lastNfcMs         = 0;
+    uint32_t _lastOpticalMs     = 0;
+    uint32_t _lastAcousticMs    = 0;
+    uint32_t _lastEnvEvalMs     = 0;
+    uint32_t _lastPruneMs       = 0;
+    uint32_t _lastAudioMs       = 0;
+    uint8_t  _hopIdx            = 0;
+    uint8_t  _sweepIndex        = 0;
+    int8_t   _subGhzSweepDbm[32] = {0};
+    int16_t  _micBuf[256]       = {0};
+    float    _acousticFloorDb   = -68.0f;
+    uint8_t  _acousticSustain   = 0;
+
+    static void rfWorkerTaskEntry(void* arg);
+
+    // Internal I2C & SPI helpers (M5.In_I2C on I2C_NUM_1 G8/G9 + M5.Ex_I2C on I2C_NUM_0 G2/G1)
     void deselectAllSpi();
-    bool probeI2C(uint8_t addr, bool useWire1 = false);
-    bool writeI2CReg(uint8_t addr, uint8_t reg, uint8_t val, bool useWire1 = false);
-    bool readI2CBytes(uint8_t addr, uint8_t reg, uint8_t* buf, size_t len, bool useWire1 = false);
+    bool probeI2C(uint8_t addr, bool useExI2C = false);
+    bool writeI2CReg(uint8_t addr, uint8_t reg, uint8_t val, bool useExI2C = false);
+    bool readI2CBytes(uint8_t addr, uint8_t reg, uint8_t* buf, size_t len, bool useExI2C = false);
 
-    // Cap LoRa-1262 PI4IOE5V6408 antenna switch enabler (0x43, P0 = HIGH, Hi-Z off)
+    // Keyboard & IMU calibration helpers (Core 1)
+    void serviceKeyboardWatchdog(uint32_t nowMs);
+    void calibrateImuGyroBias(uint16_t samples = 40);
+    void updateImuHeading(uint32_t nowMs);
+
+    // Wi-Fi Promiscuous + NimBLE continuous async engines
+    void syncWifiEngine();
+    void syncBleEngine();
+    void syncAudioCodecRoute();
+    void syncRadioFrequency();
+    void drainRfEventRing(uint32_t nowMs);
+
+    // Cap LoRa-1262 & GNSS
     bool initCapLoRa1262Expander();
     bool initCapLoRa1262Radio();
     bool probeGnssStream(uint32_t timeoutMs);
+    void parseGnssGsvLine(const char* line);
 
-    // Cap CC1101 dual SP3T RF switch + RadioLib + ST25R3916 13.56MHz NFC
-    bool initCapCC1101Radio();
-    void applyCC1101BandSwitch(float freqMHz);
-    bool probeST25R3916();
+    // Cap CC1101 & ST25R3916 NFC (with boot baseline auto-tare)
+    bool    initCapCC1101Radio();
+    void    applyCC1101BandSwitch(float freqMHz);
+    bool    probeAndTareST25R3916();
     uint8_t measureST25R3916Field();
 
-    // External I2C & UART sensor probes/initializers
-    bool initLTR390(bool useWire1);
-    bool initVEML6075(bool useWire1);
-    bool initSTHS34PF80(bool useWire1);
-    bool initVL53L0X(bool useWire1);
+    // External I2C & UART sensor probes
+    bool initLTR390(bool useExI2C);
+    bool initVEML6075(bool useExI2C);
+    bool initSTHS34PF80(bool useExI2C);
+    bool initVL53L0X(bool useExI2C);
     bool probeLd2410Radar(uint32_t timeoutMs);
     bool probeGroveIrReceiver();
 
-    // Per-domain pollers
-    void updateImuHeading(uint32_t nowMs);
+    // Per-domain pollers (Core 0)
     void updateWifi24G(uint32_t nowMs);
-    void updateBle24G(uint32_t nowMs);
     void updateSubGhz(uint32_t nowMs);
     void updateNfc13M(uint32_t nowMs);
     void updateGnssL1(uint32_t nowMs);
     void updateMicrowave24G(uint32_t nowMs);
     void updateInfraredAndUv(uint32_t nowMs);
+    void updateAcousticMic(uint32_t nowMs);
     void evaluateEnvironment(uint32_t nowMs);
     void pruneStaleSources(uint32_t nowMs);
 
-    // Distance & spatial registration
+    // Distance, 16-sector radiation lobe centroid & spatial registration
     float rssiToDistanceM(float rssiDbm, float refRssiAt1m) const;
-    void  upsertSource(uint32_t uid, SignalDomain domain, const char* label,
-                       const char* bandText, float freqOrWave, bool isOpticalNm,
-                       float strengthDbm, float rawMetric, float estDistanceM,
-                       bool directionalLock, uint32_t nowMs);
+    static void updateRadiationLobe(SignalSource& s, float headingDeg, float strengthDbm);
+    void  upsertSourceLocked(uint32_t uid, SignalDomain domain, const char* label, bool lockLabel,
+                             const char* bandText, float freqOrWave, bool isOpticalNm,
+                             float strengthDbm, float rawMetric, float estDistanceM,
+                             bool directionalLock, uint16_t pktBytes, bool highRateCand,
+                             uint32_t nowMs);
 };

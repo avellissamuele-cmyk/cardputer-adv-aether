@@ -42,8 +42,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v1.1.0"
+          TAG="v2.1.0"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
-            --title "AETHER // ADV v1.1.0 — Auto-Detect & Pro UI (Cardputer-Adv SD .bin)" \
-            --notes "Copia **AETHER_ADV_SD.bin** nella root della scheda microSD (FAT32) e avvialo da **M5Launcher** sul Cardputer-Adv. Premi **H** in qualsiasi momento per la guida completa ai comandi."
+            --title "AETHER // ADV v2.1.0 — Dual-Core, 802.11 Sniffer, NimBLE & 3D IMU (Cardputer-Adv SD .bin)" \
+            --notes "Copia **AETHER_ADV_SD.bin** nella root della scheda microSD (FAT32) e avvialo da **M5Launcher** sul Cardputer-Adv. Include fix completo tastiera TCA8418, motore Dual-Core (Core 0 RF + Core 1 30 FPS UI/IMU 3D), sniffer Wi-Fi promiscuo, NimBLE continuo, lobi a 16 settori, auto-squelch e auto-tara NFC."
           gh release upload "$TAG" dist/AETHER_ADV_SD.bin dist/AETHER_ADV_Merged_0x0.bin --clobber

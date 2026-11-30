@@ -1,20 +1,22 @@
 #pragma once
 #include <Arduino.h>
+#include <math.h>
 #include <stdint.h>
 
 // ============================================================================
-// SPECTRUM DOMAINS, BAND FILTERS & SPATIAL ENVIRONMENT TYPES
+// SPECTRUM DOMAINS, BAND FILTERS, RADIATION LOBES & ENVIRONMENT TYPES
 // ============================================================================
 
 enum class SignalDomain : uint8_t {
     ALL = 0,     // Omni-spectrum fusion across all detected active sources
-    NFC_HF,      // 13.56 MHz (Cap CC1101 ST25R3916)
-    SUB_GHZ,     // 300 - 928 MHz (Cap CC1101 / Cap LoRa-1262 SX1262)
-    GNSS_L1,     // 1575.42 MHz L1/B1/E1 (Cap LoRa-1262 ATGM336H)
-    MW_2G4,      // 2400 - 2483.5 MHz S-Band Microwave (Onboard Wi-Fi / BLE 5)
-    MW_24G,      // 24.0 - 24.25 GHz K-Band Microwave (Grove HLK-LD2410 Radar)
-    INFRARED,    // 780 nm - 14 um (Grove Unit IR 38kHz / TMOS PIR / ToF + G44 TX)
-    ULTRAVIOLET, // 240 - 400 nm UVA/UVB (Grove LTR390 / VEML6075 / GUVA-S12SD)
+    NFC_HF,      // 13.56 MHz HF Magnetic Field (Cap CC1101 ST25R3916, auto-tared)
+    SUB_GHZ,     // 300 - 928 MHz UHF/ISM/LoRa (Cap CC1101 / Cap LoRa-1262 SX1262)
+    GNSS_L1,     // 1575.42 MHz L1/B1/E1 Satellites (Cap LoRa-1262 ATGM336H)
+    MW_2G4,      // 2400 - 2483.5 MHz S-Band (802.11 Promiscuous/AP + NimBLE 5.0)
+    MW_24G,      // 24.0 - 24.25 GHz K-Band FMCW Radar (Grove HLK-LD2410)
+    INFRARED,    // 780 nm - 14 um Optical/Thermal IR (Unit IR / ToF / TMOS PIR)
+    ULTRAVIOLET, // 240 - 400 nm UVA/UVB (LTR390 / VEML6075 / GUVA-S12SD)
+    ACOUSTIC,    // 100 Hz - 21 kHz Audio & Ultrasonic (Onboard ES8311 MEMS Mic)
     COUNT
 };
 
@@ -25,21 +27,28 @@ enum class RearCapMode : uint8_t {
     CAP_LORA1262_U214  // Semtech SX1262 (868-923 MHz) + PI4IOE5V6408 + ATGM336H GNSS
 };
 
+// 2.4 GHz Wi-Fi acquisition engine mode
+enum class Wifi24gMode : uint8_t {
+    HYBRID = 0,     // Continuous esp_wifi_set_promiscuous fast hop/lock + periodic AP probe
+    PROMISCUOUS,    // Pure passive 802.11 promiscuous sniffer (Clients, IoT, Video, Drones, ESP-NOW)
+    AP_ONLY         // Classic WiFi.scanNetworks() Access Point scanner
+};
+
 // Sub-GHz preset bands matching Cap CC1101 SP3T switch & Cap LoRa-1262
 enum class SubGhzPreset : uint8_t {
-    BAND_315  = 0, // 315.00 MHz (CC1101 only)
-    BAND_433  = 1, // 433.92 MHz (CC1101 only)
-    BAND_868  = 2, // 868.35 MHz (CC1101 & SX1262 EU ISM)
-    BAND_915  = 3, // 915.00 MHz (CC1101 & SX1262 US/AU/Mesh)
+    BAND_315 = 0, // 315.00 MHz (CC1101 only)
+    BAND_433 = 1, // 433.92 MHz (CC1101 only)
+    BAND_868 = 2, // 868.35 MHz (CC1101 & SX1262 EU ISM)
+    BAND_915 = 3, // 915.00 MHz (CC1101 & SX1262 US/AU/Mesh)
     COUNT
 };
 
 // Classified ambient environment context
 enum class EnvironmentProfile : uint8_t {
-    QUIET_CHAMBER = 0, // Very low RF/optical floor (< -92 dBm)
-    INDOOR_HOME,       // Moderate 2.4 GHz Wi-Fi/BLE & occasional IR/Sub-GHz
-    DENSE_OFFICE,      // High 2.4 GHz microwave congestion + BLE beacons
-    INDUSTRIAL_RF,     // Strong Sub-GHz / LoRa / 24 GHz radar activity
+    QUIET_CHAMBER = 0, // Very low RF/optical/acoustic floor
+    INDOOR_HOME,       // Moderate 2.4 GHz Wi-Fi/BLE & indoor emitters
+    DENSE_OFFICE,      // High 2.4 GHz microwave client/AP/BLE density
+    INDUSTRIAL_RF,     // Strong Sub-GHz / LoRa / 24 GHz radar / ESP-NOW activity
     OUTDOOR_SOLAR      // GNSS sky lock and/or significant UV irradiance
 };
 
@@ -52,97 +61,125 @@ enum class UvSensorModel : uint8_t {
 };
 
 // Individual sensor / module enable & hardware online flags
-// At boot, SensorManager::autoDetectHardware() probes every bus and enables
-// ONLY the sources whose physical hardware is actually connected.
 struct ModuleConfig {
-    RearCapMode rearCap        = RearCapMode::NONE;
-    bool rearCapOnline         = false;
+    RearCapMode rearCap         = RearCapMode::NONE;
+    bool        rearCapOnline   = false;
 
     // Integrated Cardputer-Adv modules
-    bool wifi24gEnabled        = true;
-    bool ble24gEnabled         = true;
-    bool imuCompassEnabled     = true;
-    bool imuOnline             = false;
-    bool audioOnline           = false;
-    bool audioClickEnabled     = false; // ES8311 + NS4150B subtle sonar click
-    bool irBeaconTxEnabled     = false; // Periodic 38kHz test pulse on G44
+    bool        wifi24gEnabled     = true;
+    Wifi24gMode wifiMode           = Wifi24gMode::HYBRID;
+    bool        ble24gEnabled      = true;
+    bool        imuCompassEnabled  = true;
+    bool        imuOnline          = false;
+    bool        imuGyroCalibrated  = false;
+    bool        audioOnline        = false;
+    bool        audioClickEnabled  = false; // ES8311 + NS4150B Geiger/Sonar click
+    bool        micOnline          = false; // Onboard ES8311 MEMS Microphone
+    bool        acousticMicEnabled = true;  // Audio & near-ultrasonic tone/emitter detector
+    bool        irBeaconTxEnabled  = false; // Periodic 38kHz test pulse on G44
 
-    // Cap submodules (automatically enabled when corresponding Cap chip responds)
-    bool subGhzEnabled         = false;
-    bool nfc13mEnabled         = false; // Active when rearCap == CAP_CC1101_U219 & ST25R3916 online
-    bool nfcOnline             = false;
-    bool gnssEnabled           = false; // Active when rearCap == CAP_LORA1262_U214 & ATGM336H online
-    bool gnssOnline            = false;
+    // Cap submodules (auto-enabled when corresponding Cap chip responds)
+    bool    subGhzEnabled       = false;
+    bool    nfc13mEnabled       = false; // Active when rearCap == CAP_CC1101_U219 & ST25R3916 online
+    bool    nfcOnline           = false;
+    uint8_t nfcBaselineAmp      = 0;     // Auto-tared unloaded ST25R3916 RF amplitude at boot
+    uint8_t nfcThresholdDelta   = 7;     // Auto-calibrated |amp - baseline| detection margin
+    bool    gnssEnabled         = false; // Active when rearCap == CAP_LORA1262_U214 & ATGM336H online
+    bool    gnssOnline          = false;
 
-    // External Grove HY2.0-4P sensors (PORT.CUSTOM G2/G1 & Cap PORT.A G8/G9)
-    bool extWire1Active        = false; // True if I2C devices were detected on Side Grove G2/G1
-    bool extIrRxEnabled        = false; // Auto-enabled if Unit IR / STHS34PF80 / VL53L0X detected
-    bool extIrUnitOnline       = false; // 38kHz demodulated IR receiver on G1
-    bool extTmosOnline         = false; // STHS34PF80 @ 0x5A (5-14um Far-IR)
-    bool extTofOnline          = false; // VL53L0X @ 0x29 (940nm Laser ToF)
+    // External Grove HY2.0-4P sensors (Cap PORT.A In_I2C G8/G9 & Side PORT.CUSTOM Ex_I2C G2/G1)
+    bool extExI2cActive         = false; // True if I2C sensors were found on M5.Ex_I2C (I2C_NUM_0 G2/G1)
+    bool extIrRxEnabled         = false; // Auto-enabled if Unit IR / STHS34PF80 / VL53L0X detected
+    bool extIrUnitOnline        = false; // 38kHz demodulated IR receiver on G1
+    bool extTmosOnline          = false; // STHS34PF80 @ 0x5A (5-14um Far-IR)
+    bool extTofOnline           = false; // VL53L0X @ 0x29 (940nm Laser ToF)
 
-    bool extMw24gEnabled       = false; // HLK-LD2410 24GHz FMCW Radar on Grove UART (G2/G1)
-    bool extMw24gOnline        = false;
+    bool extMw24gEnabled        = false; // HLK-LD2410 24GHz FMCW Radar on Grove UART1 (G2/G1)
+    bool extMw24gOnline         = false;
 
-    bool extUvEnabled          = false; // Auto-enabled if LTR390 / VEML6075 detected
-    bool extUvI2cOnline        = false;
-    bool extUvAnalogEnabled    = false; // Manual option if GUVA-S12SD is wired to G1
-    UvSensorModel uvModel      = UvSensorModel::NONE;
+    bool          extUvEnabled       = false; // Auto-enabled if LTR390 / VEML6075 detected
+    bool          extUvI2cOnline     = false;
+    bool          extUvAnalogEnabled = false; // Manual option if GUVA-S12SD is wired to G1
+    UvSensorModel uvModel            = UvSensorModel::NONE;
 
-    // Acquisition hold state (toggle with 'S' to freeze radar/spectrum for inspection)
-    bool scanPaused            = false;
+    // Acquisition hold state (toggle with 'S')
+    bool scanPaused             = false;
 };
 
-// User-tunable frequency & attenuation filter settings
+// User-tunable frequency, channel, squelch & propagation filter settings
 struct FilterConfig {
     SignalDomain activeDomain  = SignalDomain::ALL;
 
     // Sub-GHz tuning (300.0 - 928.0 MHz)
     SubGhzPreset subGhzPreset  = SubGhzPreset::BAND_868;
-    float subGhzFreqMHz        = 868.35f;
-    float subGhzStepMHz        = 0.25f;
-    bool  subGhzSweepMode      = true; // Sweep ±1.6 MHz around center to build spectrum bar
+    float        subGhzFreqMHz = 868.35f;
+    float        subGhzStepMHz = 0.25f;
+    bool         subGhzSweepMode = true; // Sweep ±1.6 MHz around center to build spectrum
 
-    // 2.4 GHz Microwave channel filter (0 = All Ch 1..14, 1..14 = Lock single channel)
+    // 2.4 GHz channel control (0 = Fast channel-hop Ch 1..13, 1..14 = Lock single channel)
     uint8_t wifiChannelFilter  = 0;
 
-    // RSSI / sensitivity threshold (-105 to -45 dBm)
-    int8_t rssiThresholdDbm    = -92;
+    // Automatic Squelch (NoiseFloor + squelchMarginDb) vs Manual RSSI threshold
+    bool   autoSquelch         = true;
+    int8_t squelchMarginDb     = 10;  // +4 .. +28 dB above real-time noiseFloorDbm
+    int8_t rssiThresholdDbm    = -90; // Manual threshold (-105 .. -45 dBm) when autoSquelch == false
 
     // Log-distance path-loss exponent n (2.0 = Free space, 2.7 = Indoor open, 3.3 = Walls)
     float pathLossExponent     = 2.7f;
 
     // Spatial radar outer ring range in meters (2.0, 5.0, 15.0, 50.0)
     float radarMaxRangeM       = 15.0f;
+
+    int8_t effectiveSquelchDbm(float noiseFloorDbm) const {
+        if (!autoSquelch) return rssiThresholdDbm;
+        int thr = static_cast<int>(roundf(noiseFloorDbm)) + static_cast<int>(squelchMarginDb);
+        return static_cast<int8_t>(constrain(thr, -104, -45));
+    }
 };
 
-// A detected & spatially tracked signal emitter in the surrounding environment
+// A detected & spatially tracked signal emitter with 16-sector (22.5 deg) radiation lobe
 struct SignalSource {
-    bool         active        = false;
-    uint32_t     uid           = 0;       // Hash of MAC / UID / Freq slot
-    SignalDomain domain        = SignalDomain::MW_2G4;
-    char         label[18]     = {0};     // SSID, BLE name, "SUBG CC1101", "IR 38kHz", "UVA SRC"
-    char         bandText[14]  = {0};     // e.g. "868.4MHz", "CH6 2437M", "940nm", "340nm"
-    float        freqOrWave    = 0.0f;    // MHz for RF/MW, nm for IR/UV
-    bool         isOpticalNm   = false;   // false = MHz, true = nm
-    float        strengthDbm   = -99.0f;  // dBm for RF, or normalized -95..-25 equivalent
-    float        rawMetric     = 0.0f;    // UV Index, SNR, Radar Energy %, or ToF mm
-    float        distanceM     = 10.0f;   // Smoothed estimated distance in meters
-    float        bearingDeg    = 0.0f;    // Estimated room azimuth [0..360) from BMI270 yaw
-    float        peakStrength  = -120.0f; // Used to refine directional bearing on peak RSSI
-    uint32_t     lastSeenMs    = 0;
+    static constexpr uint8_t NUM_SECTORS = 16; // 16 x 22.5 deg = 360 deg
+
+    bool         active                   = false;
+    bool         labelLocked              = false; // Preserves learned SSID / BLE name against generic frames
+    uint32_t     uid                      = 0;
+    SignalDomain domain                   = SignalDomain::MW_2G4;
+    char         label[18]                = {0};   // SSID, BLE name, "ESP-NOW", "VIDEO 2.4G", "DRONE", etc.
+    char         bandText[14]             = {0};   // e.g. "CH6 2437M", "433.92MHz", "18.4kHz", "940nm"
+    float        freqOrWave               = 0.0f;  // MHz for RF/MW, nm for IR/UV, Hz for Acoustic
+    bool         isOpticalNm              = false;
+    float        strengthDbm              = -99.0f;
+    float        rawMetric                = 0.0f;  // UV Index, SNR, Radar %, Freq Hz, or NFC delta
+    float        distanceM                = 10.0f;
+    float        bearingDeg               = 0.0f;  // Centroid azimuth [0..360) of 16-sector radiation lobe
+    uint8_t      lobeConfidence           = 0;     // 0..99% directional convergence confidence
+    uint16_t     sectorMask               = 0;     // Bitmask of visited 22.5-deg heading sectors
+    int8_t       sectorDbm[NUM_SECTORS]   = {0};   // Smoothed dBm per 22.5-deg angular sector
+    uint32_t     windowBytes              = 0;     // Throughput accumulator for Wi-Fi video/FPV detection
+    uint32_t     windowStartMs            = 0;
+    uint32_t     lastSeenMs               = 0;
 };
 
-// Snapshot of overall environment & spectrum bins for MinimalUI
+// Snapshot of overall environment, IMU state & spectrum bins for MinimalUI
 struct EnvironmentState {
-    EnvironmentProfile profile          = EnvironmentProfile::QUIET_CHAMBER;
-    float              headingDeg       = 0.0f;   // Integrated BMI270 compass heading [0..360)
-    uint8_t            batteryPct       = 100;
-    uint8_t            gnssSats         = 0;
-    bool               gnssFix          = false;
-    double             gnssLat          = 0.0;
-    double             gnssLon          = 0.0;
-    float              uvIndex          = 0.0f;
-    float              noiseFloorDbm    = -98.0f;
-    uint8_t            spectrumBins[32] = {0};    // 0..100 normalized amplitude across active band
+    EnvironmentProfile profile           = EnvironmentProfile::QUIET_CHAMBER;
+    float              headingDeg        = 0.0f;   // 3D tilt-compensated BMI270 yaw [0..360)
+    float              tiltDeg           = 0.0f;   // Handheld inclination from horizontal [0..90]
+    uint8_t            batteryPct        = 100;
+    uint8_t            activeChannel24g  = 1;      // Current 2.4GHz hop/locked channel
+    uint16_t           wifiPktPerSec     = 0;      // Promiscuous 802.11 packet rate
+    uint8_t            gnssSats          = 0;      // Satellites used in fix
+    uint8_t            gnssInView        = 0;      // Satellites tracked in sky ($xxGSV)
+    bool               gnssFix           = false;
+    double             gnssLat           = 0.0;
+    double             gnssLon           = 0.0;
+    float              uvIndex           = 0.0f;
+    float              acousticDb        = -90.0f;
+    float              acousticFreqHz    = 0.0f;
+    float              noiseFloorDbm     = -96.0f; // Live RF noise floor (ESP32-S3 + Sub-GHz quartile)
+    int8_t             squelchDbm        = -86;    // Active squelch threshold (Auto NF+dB or Manual)
+    uint8_t            nfcBaselineAmp    = 0;
+    uint8_t            nfcLiveAmp        = 0;
+    uint8_t            spectrumBins[32]  = {0};    // 0..100 normalized amplitude across active band
 };

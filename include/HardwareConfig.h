@@ -16,16 +16,19 @@ constexpr int LCD_CS      = 37;
 constexpr int LCD_RST     = 33;
 constexpr int LCD_BL      = 38; // Also gates Stamp-S3A RGB LED power supply
 
-// --- System I2C Bus (BMI270 IMU, ES8311 Codec, TCA8418 Keyboard, Cap I2C) ---
+// --- System I2C Bus (M5.In_I2C on ESP32-S3 I2C_NUM_1: BMI270, ES8311, TCA8418, Cap PORT.A) ---
+// IMPORTANT: Never call Arduino Wire1.begin()/end() — Wire1 uses I2C_NUM_1 and would shut down
+// M5.In_I2C, disabling the TCA8418RTWR keyboard! Use M5.Ex_I2C (I2C_NUM_0) for Grove G2/G1.
 constexpr int SYS_I2C_SDA = 8;
 constexpr int SYS_I2C_SCL = 9;
-constexpr int KB_INT      = 11; // TCA8418RTWR interrupt
+constexpr int KB_INT      = 11; // TCA8418RTWR active-low open-drain interrupt
+constexpr int BTN_G0      = 0;  // Top-side G0 hardware button (M5Cardputer.BtnA)
 
-// --- Audio ES8311 + NS4150B + MEMS Microphone ---
+// --- Audio ES8311 Codec + NS4150B Amp + Integrated Analog MEMS Microphone ---
 constexpr int I2S_SCLK    = 41;
 constexpr int I2S_LRCK    = 43;
-constexpr int I2S_DOUT    = 42; // DSDIN
-constexpr int I2S_DIN     = 46; // ASDOUT
+constexpr int I2S_DOUT    = 42; // DSDIN (Speaker DAC)
+constexpr int I2S_DIN     = 46; // ASDOUT (MEMS Microphone ADC)
 
 // --- Onboard Infrared & Battery ---
 constexpr int IR_TX       = 44; // Built-in 940nm IR Emitter (TX only)
@@ -38,9 +41,10 @@ constexpr int SPI_MISO_PIN = 39;
 constexpr int SD_CS_PIN    = 12; // Must be pulled HIGH before Cap SPI access
 
 // --- Host Side Grove HY2.0-4P (PORT.CUSTOM) ---
-// Supports Unit IR (RX/TX), HLK-LD2410 24GHz Radar (UART), Analog UV (GUVA), or Wire1 I2C
-constexpr int GROVE_YELLOW = 2;  // G2 (TX / SDA / OUT)
-constexpr int GROVE_WHITE  = 1;  // G1 (RX / SCL / IN)
+// Supports M5.Ex_I2C (I2C_NUM_0: SDA=G2, SCL=G1), HLK-LD2410 24GHz Radar (UART1),
+// Unit IR (38kHz RX on G1), or Analog UV (GUVA-S12SD on G1)
+constexpr int GROVE_YELLOW = 2;  // G2 (SDA / TX / OUT)
+constexpr int GROVE_WHITE  = 1;  // G1 (SCL / RX / IN)
 
 // --- Rear EXT 2.54-14P Expansion Bus (Cap-Bus) ---
 constexpr int EXT_PIN1_G3   = 3;  // RESET (LoRa) / POWER_EN (Cap CC1101)
@@ -82,9 +86,20 @@ namespace CapLoRa1262 {
 }
 
 // ============================================================================
-// COMPATIBLE EXTERNAL I2C SENSORS (Cap PORT.A G8/G9 or Side Grove G2/G1)
+// INTEGRATED & EXTERNAL I2C ADDRESSES + SILICON ID CONSTANTS
 // ============================================================================
 namespace I2CAddr {
+    // Integrated on M5.In_I2C (G8/G9)
+    constexpr uint8_t ES8311_CODEC = 0x18; // Audio Codec (Mic ADC + Speaker DAC)
+    constexpr uint8_t TCA8418_KB   = 0x34; // 56-Key Matrix Controller
+    constexpr uint8_t BMI270_IMU   = 0x68; // 6-Axis Gyroscope + Accelerometer
+
+    // TCA8418 registers used only for stuck-IRQ safety recovery
+    constexpr uint8_t TCA_REG_INT_STAT   = 0x02;
+    constexpr uint8_t TCA_REG_KEY_LCK_EC = 0x03;
+    constexpr uint8_t TCA_REG_KEY_EV_A   = 0x04;
+
+    // Compatible Cap & External I2C Sensors (Cap PORT.A G8/G9 or Side Grove Ex_I2C G2/G1)
     constexpr uint8_t PI4IOE5V6408 = 0x43; // Cap LoRa-1262 RF Antenna Switch Expander
     constexpr uint8_t LTR390_UV    = 0x53; // Digital UV (300-350nm UVA) + Ambient Light
     constexpr uint8_t VEML6075_UV  = 0x10; // Dual-band UVA (365nm) / UVB (330nm)
