@@ -18,7 +18,7 @@ public:
     // Initialize buses, calibrate IMU bias, auto-probe Caps/Grove/Mic/NFC, and launch Core 0 worker
     void begin();
 
-    // Core 1 real-time service (~100 Hz 3D tilt-compensated IMU, keyboard IRQ watchdog, Sonar click)
+    // Core 1 real-time service (~110 Hz 3D tilt-compensated IMU, keyboard IRQ watchdog, Homing/Sonar click)
     void updateCore1(uint32_t nowMs);
 
     // Core 0 acquisition step (called automatically by Core 0 FreeRTOS task; public for testing)
@@ -37,6 +37,11 @@ public:
     void requestRearCap(RearCapMode mode);
     void requestZeroHeadingAndCalibrate();
     void clearSources();
+
+    // Target Lock / Homing controls ('L' key)
+    bool     toggleTargetLock(uint32_t uid); // Returns true if locked, false if unlocked
+    void     clearTargetLock();
+    uint32_t lockedSourceUid() const { return _filt.lockedSourceUid; }
 
     // Synchronous hardware auto-detection (used during boot or inside Core 0 worker)
     void autoDetectHardware();
@@ -74,8 +79,9 @@ public:
 
     size_t getFilteredSources(const SignalSource* outList[], size_t maxCount) const;
 
-    // Internal callback hooks used by ESP-IDF Wi-Fi Promiscuous & NimBLE async callbacks
+    // Internal callback hook used by ESP-IDF Wi-Fi Promiscuous & NimBLE async callbacks
     void pushRfCallbackEvent(uint32_t uid, SignalDomain dom, const char* label, bool hasRealName,
+                             const char* addrStr, const char* protoStr,
                              uint8_t channel, float freqMHz, int8_t rssiDbm, int8_t refRssiAt1m,
                              int8_t hwNoiseFloorDbm, uint16_t pktBytes, bool isHighRateCandidate);
 
@@ -83,7 +89,9 @@ private:
     struct RfRingEvent {
         uint32_t     uid;
         SignalDomain domain;
-        char         label[18];
+        char         label[22];
+        char         address[20];
+        char         proto[16];
         bool         hasRealName;
         bool         highRateCandidate;
         uint8_t      channel;
@@ -91,6 +99,7 @@ private:
         int8_t       rssiDbm;
         int8_t       refRssiAt1m;
         uint16_t     pktBytes;
+        uint16_t     pktCount;
         uint32_t     timestampMs;
     };
 
@@ -106,20 +115,20 @@ private:
     SignalSource     _sources[MAX_SOURCES];
 
     // Deferred hardware commands from Core 1 UI -> Core 0 Worker
-    volatile bool        _pendingAutoDetect   = false;
-    volatile bool        _pendingCapChange    = false;
-    volatile RearCapMode _pendingCapMode      = RearCapMode::NONE;
-    volatile bool        _pendingGroveReconf  = false;
-    volatile bool        _pendingWifiSync     = false;
-    volatile bool        _pendingBleSync      = false;
-    volatile bool        _pendingAudioSync    = false;
-    volatile bool        _pendingFreqSync     = false;
-    volatile bool        _pendingImuCalib     = false;
+    volatile bool        _pendingAutoDetect  = false;
+    volatile bool        _pendingCapChange   = false;
+    volatile RearCapMode _pendingCapMode     = RearCapMode::NONE;
+    volatile bool        _pendingGroveReconf = false;
+    volatile bool        _pendingWifiSync    = false;
+    volatile bool        _pendingBleSync     = false;
+    volatile bool        _pendingAudioSync   = false;
+    volatile bool        _pendingFreqSync    = false;
+    volatile bool        _pendingImuCalib    = false;
 
     // Lock-free/spinlock RF packet ring buffer fed by Wi-Fi Promiscuous & NimBLE callbacks
-    RfRingEvent      _rfRing[RF_RING_SIZE];
-    volatile uint8_t _rfHead             = 0;
-    volatile uint8_t _rfTail             = 0;
+    RfRingEvent       _rfRing[RF_RING_SIZE];
+    volatile uint8_t  _rfHead            = 0;
+    volatile uint8_t  _rfTail            = 0;
     volatile uint32_t _wifiPktCounter    = 0;
     volatile int8_t   _latestHwNoiseDbm  = -96;
 
@@ -135,41 +144,41 @@ private:
     uint8_t        _nmeaPos      = 0;
 
     // Track whether each external I2C sensor lives on M5.In_I2C (false: G8/G9) or M5.Ex_I2C (true: G2/G1)
-    bool _uvOnExI2C     = false;
-    bool _tmosOnExI2C   = false;
-    bool _tofOnExI2C    = false;
-    bool _irIsrAttached = false;
-    bool _promiscActive = false;
+    bool _uvOnExI2C       = false;
+    bool _tmosOnExI2C     = false;
+    bool _tofOnExI2C      = false;
+    bool _irIsrAttached   = false;
+    bool _promiscActive   = false;
     bool _wifiScanRunning = false;
-    bool _micCapturing  = false;
-    bool _spkActive     = true;
+    bool _micCapturing    = false;
+    bool _spkActive       = true;
 
     // 3D Tilt-Compensated IMU state (Core 1)
-    float    _gyroBias[3]       = {0.0f, 0.0f, 0.0f};
-    float    _gravityVec[3]     = {0.0f, 0.0f, 1.0f};
-    bool     _gravityInit       = false;
-    uint32_t _stillStartMs      = 0;
-    uint32_t _lastImuMs         = 0;
-    uint32_t _kbLowSinceMs      = 0;
-    uint8_t  _lastKbPressedCnt  = 0;
+    float    _gyroBias[3]      = {0.0f, 0.0f, 0.0f};
+    float    _gravityVec[3]    = {0.0f, 0.0f, 1.0f};
+    bool     _gravityInit      = false;
+    uint32_t _stillStartMs     = 0;
+    uint32_t _lastImuMs        = 0;
+    uint32_t _kbLowSinceMs     = 0;
+    uint8_t  _lastKbPressedCnt = 0;
 
     // Core 0 acquisition timers & buffers
-    uint32_t _lastHopMs         = 0;
-    uint32_t _lastWifiTrigMs    = 0;
-    uint32_t _lastPktRateMs     = 0;
-    uint32_t _lastSubGhzMs      = 0;
-    uint32_t _lastNfcMs         = 0;
-    uint32_t _lastOpticalMs     = 0;
-    uint32_t _lastAcousticMs    = 0;
-    uint32_t _lastEnvEvalMs     = 0;
-    uint32_t _lastPruneMs       = 0;
-    uint32_t _lastAudioMs       = 0;
-    uint8_t  _hopIdx            = 0;
-    uint8_t  _sweepIndex        = 0;
+    uint32_t _lastHopMs          = 0;
+    uint32_t _lastWifiTrigMs     = 0;
+    uint32_t _lastPktRateMs      = 0;
+    uint32_t _lastSubGhzMs       = 0;
+    uint32_t _lastNfcMs          = 0;
+    uint32_t _lastOpticalMs      = 0;
+    uint32_t _lastAcousticMs     = 0;
+    uint32_t _lastEnvEvalMs      = 0;
+    uint32_t _lastPruneMs        = 0;
+    uint32_t _lastAudioMs        = 0;
+    uint8_t  _hopIdx             = 0;
+    uint8_t  _sweepIndex         = 0;
     int8_t   _subGhzSweepDbm[32] = {0};
-    int16_t  _micBuf[256]       = {0};
-    float    _acousticFloorDb   = -68.0f;
-    uint8_t  _acousticSustain   = 0;
+    int16_t  _micBuf[256]        = {0};
+    float    _acousticFloorDb    = -68.0f;
+    uint8_t  _acousticSustain    = 0;
 
     static void rfWorkerTaskEntry(void* arg);
 
@@ -222,12 +231,15 @@ private:
     void evaluateEnvironment(uint32_t nowMs);
     void pruneStaleSources(uint32_t nowMs);
 
-    // Distance, 16-sector radiation lobe centroid & spatial registration
+    // Distance, 16-sector radiation lobe centroid, history & spatial registration
     float rssiToDistanceM(float rssiDbm, float refRssiAt1m) const;
     static void updateRadiationLobe(SignalSource& s, float headingDeg, float strengthDbm);
-    void  upsertSourceLocked(uint32_t uid, SignalDomain domain, const char* label, bool lockLabel,
+    static void pushRssiHistorySample(SignalSource& s, float strengthDbm, uint32_t nowMs);
+    void  upsertSourceLocked(uint32_t uid, SignalDomain domain,
+                             const char* label, bool lockLabel,
+                             const char* addrStr, const char* protoStr,
                              const char* bandText, float freqOrWave, bool isOpticalNm,
                              float strengthDbm, float rawMetric, float estDistanceM,
-                             bool directionalLock, uint16_t pktBytes, bool highRateCand,
-                             uint32_t nowMs);
+                             bool directionalLock, uint16_t pktBytes, uint16_t pktCount,
+                             bool highRateCand, uint32_t nowMs);
 };

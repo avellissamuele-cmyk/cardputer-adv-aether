@@ -3,9 +3,9 @@
 #include "SensorManager.h"
 
 enum class UIPage : uint8_t {
-    SPATIAL_RADAR = 0, // 1: Polar Spatial Map + 16-Sector Lobe + Source Inspector
-    SPECTRUM_BAND = 1, // 2: Live 32-Bin Spectrum + Auto-Squelch & RF Tuning
-    MODULE_MATRIX = 2, // 3: Auto-Detected Integrated/Cap/Grove Sensors & Modes
+    SPATIAL_RADAR = 0, // 1: Polar Spatial Map + 16-Sector Lobe + Quick Inspector
+    SPECTRUM_BAND = 1, // 2: Live 32-Bin Spectrum + Auto-Squelch & Self-Explanatory Tuning
+    MODULE_MATRIX = 2, // 3: Auto-Detected Integrated/Cap/Grove Sensors + Contextual Info
     SOURCE_LIST   = 3  // 4: Proximity-Sorted Active Signal Table
 };
 
@@ -18,6 +18,13 @@ public:
     void handleKeyboard(uint32_t nowMs);
     void render(uint32_t nowMs);
 
+    // State query helpers (useful for testing & diagnostics)
+    bool    isHelpOpen() const          { return _helpOpen; }
+    bool    isSourceDetailOpen() const  { return _detailOpen; }
+    uint8_t sourceDetailTab() const     { return _detailTab; }
+    uint8_t helpChapter() const         { return _helpChapter; }
+    UIPage  activePage() const          { return _page; }
+
 private:
     SensorManager& _sensors;
     M5Canvas       _canvas;
@@ -29,10 +36,16 @@ private:
     SignalSource     _snapSources[SensorManager::MAX_SOURCES];
     size_t           _snapCount = 0;
 
+    // Navigation, Source Inspector & Multi-Chapter Manual state
     UIPage   _page           = UIPage::SPATIAL_RADAR;
-    bool     _helpOpen       = false;
+    bool     _detailOpen     = false; // Full-screen Dedicated Source Card (opened with ENTER)
+    uint8_t  _detailTab      = 0;     // 0=IDENTITA & RF, 1=POTENZA & TREND, 2=SPAZIO & LOBO
+    bool     _helpOpen       = false; // Multi-chapter Operational Manual (opened with H / ?)
+    uint8_t  _helpChapter    = 0;     // 0..4 (COMANDI, ISPETTORE, RF & FILTRI, MODULI, GLOSSARIO)
     int      _helpScroll     = 0;
+
     int      _selectedSrcIdx = 0;
+    uint32_t _selectedUid    = 0;     // Keeps selection anchored to the same emitter across re-sorts
     int      _moduleCursor   = 0;
     int      _bandCursor     = 0;
     uint8_t  _peakBins[32]   = {0};
@@ -51,10 +64,13 @@ private:
     uint32_t _toastUntilMs   = 0;
 
     void refreshSnapshot();
+    void syncSelectedSource();
+    void moveSourceSelection(int delta);
+    void toggleLockOnSelected();
     void syncKeyboardBaseline();
     void showToast(const char* msg, uint16_t accentCol, uint32_t durationMs = 1250);
 
-    // Color & label helpers (RGB565)
+    // Color & label helpers (RGB565, strictly 7-bit ASCII)
     uint16_t    domainColor(SignalDomain d) const;
     const char* domainShortName(SignalDomain d) const;
     const char* envProfileName(EnvironmentProfile p) const;
@@ -63,16 +79,22 @@ private:
     // Sub-renderers (240 x 135)
     void drawTopBar(uint32_t nowMs);
     void drawTabBar();
+    void drawContextInfoStrip(const char* infoText, uint16_t accentCol);
     void drawBottomHint(const char* hintText);
     void drawToastOverlay(uint32_t nowMs);
+    void drawPolarLobeWidget(int cx, int cy, int radius, const SignalSource& src, uint32_t nowMs, bool showTargetDot);
+
     void drawSpatialPage(uint32_t nowMs);
     void drawSpectrumPage(uint32_t nowMs);
     void drawModulesPage(uint32_t nowMs);
     void drawSourcesPage(uint32_t nowMs);
+    void drawSourceDetailPage(uint32_t nowMs);
     void drawHelpOverlay();
 
     void formatDistance(float meters, char* out, size_t len) const;
     void formatRelativeBearing(float relDeg, char* out, size_t len) const;
+    void formatDuration(uint32_t ms, char* out, size_t len) const;
+    void formatByteRate(uint32_t bytesPerSec, char* out, size_t len) const;
     void handleModuleToggle(int idx);
     void adjustBandItem(int dir);
 };

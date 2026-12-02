@@ -4,12 +4,12 @@
 #include "MinimalUI.h"
 
 // ============================================================================
-// AETHER // ADV v2.1 — Dual-Core Multi-Spectrum Spatial Signal Analyzer
+// AETHER // ADV v2.2 — Dual-Core Multi-Spectrum Spatial Signal Analyzer
 // Board: M5Stack Cardputer-Adv (SKU: K132-Adv, Stamp-S3A / ESP32-S3FN8)
 // Architecture:
 //   - Core 0 (PRO_CPU): Continuous 802.11 Promiscuous Sniffer, NimBLE Async,
 //                       CC1101/SX1262 Sub-GHz, ST25R3916 NFC, GNSS, Grove/I2C, MEMS Mic
-//   - Core 1 (APP_CPU): 30 FPS Double-Buffered UI, TCA8418 Keyboard, 110 Hz 3D BMI270 IMU
+//   - Core 1 (APP_CPU): 30 FPS Double-Buffered UI, Source Inspector, 110 Hz 3D BMI270 IMU
 // ============================================================================
 
 static SensorManager g_sensors;
@@ -34,7 +34,7 @@ void setup() {
     M5Cardputer.Display.setTextColor(M5Cardputer.Display.color565(56, 189, 248));
     M5Cardputer.Display.setTextSize(1);
     M5Cardputer.Display.setCursor(46, 44);
-    M5Cardputer.Display.print("A E T H E R  //  A D V  v2.1");
+    M5Cardputer.Display.print("A E T H E R  //  A D V  v2.2");
     M5Cardputer.Display.setTextColor(M5Cardputer.Display.color565(148, 163, 184));
     M5Cardputer.Display.setCursor(28, 68);
     M5Cardputer.Display.print("Taratura IMU, NFC e sensori...");
