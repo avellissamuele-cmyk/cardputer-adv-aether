@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // ============================================================================
-// SPECTRUM DOMAINS, BAND FILTERS, RADIATION LOBES & ENVIRONMENT TYPES
+// SPECTRUM DOMAINS, BAND FILTERS, RADIATION LOBES & TELEMETRY TYPES (v2.2)
 // ============================================================================
 
 enum class SignalDomain : uint8_t {
@@ -62,8 +62,8 @@ enum class UvSensorModel : uint8_t {
 
 // Individual sensor / module enable & hardware online flags
 struct ModuleConfig {
-    RearCapMode rearCap         = RearCapMode::NONE;
-    bool        rearCapOnline   = false;
+    RearCapMode rearCap          = RearCapMode::NONE;
+    bool        rearCapOnline    = false;
 
     // Integrated Cardputer-Adv modules
     bool        wifi24gEnabled     = true;
@@ -80,16 +80,16 @@ struct ModuleConfig {
 
     // Cap submodules (auto-enabled when corresponding Cap chip responds)
     bool    subGhzEnabled       = false;
-    bool    nfc13mEnabled       = false; // Active when rearCap == CAP_CC1101_U219 & ST25R3916 online
+    bool    nfc13mEnabled       = false;
     bool    nfcOnline           = false;
     uint8_t nfcBaselineAmp      = 0;     // Auto-tared unloaded ST25R3916 RF amplitude at boot
     uint8_t nfcThresholdDelta   = 7;     // Auto-calibrated |amp - baseline| detection margin
-    bool    gnssEnabled         = false; // Active when rearCap == CAP_LORA1262_U214 & ATGM336H online
+    bool    gnssEnabled         = false;
     bool    gnssOnline          = false;
 
     // External Grove HY2.0-4P sensors (Cap PORT.A In_I2C G8/G9 & Side PORT.CUSTOM Ex_I2C G2/G1)
     bool extExI2cActive         = false; // True if I2C sensors were found on M5.Ex_I2C (I2C_NUM_0 G2/G1)
-    bool extIrRxEnabled         = false; // Auto-enabled if Unit IR / STHS34PF80 / VL53L0X detected
+    bool extIrRxEnabled         = false;
     bool extIrUnitOnline        = false; // 38kHz demodulated IR receiver on G1
     bool extTmosOnline          = false; // STHS34PF80 @ 0x5A (5-14um Far-IR)
     bool extTofOnline           = false; // VL53L0X @ 0x29 (940nm Laser ToF)
@@ -97,38 +97,41 @@ struct ModuleConfig {
     bool extMw24gEnabled        = false; // HLK-LD2410 24GHz FMCW Radar on Grove UART1 (G2/G1)
     bool extMw24gOnline         = false;
 
-    bool          extUvEnabled       = false; // Auto-enabled if LTR390 / VEML6075 detected
+    bool          extUvEnabled       = false;
     bool          extUvI2cOnline     = false;
-    bool          extUvAnalogEnabled = false; // Manual option if GUVA-S12SD is wired to G1
+    bool          extUvAnalogEnabled = false;
     UvSensorModel uvModel            = UvSensorModel::NONE;
 
     // Acquisition hold state (toggle with 'S')
     bool scanPaused             = false;
 };
 
-// User-tunable frequency, channel, squelch & propagation filter settings
+// User-tunable frequency, channel, squelch, homing & propagation filter settings
 struct FilterConfig {
-    SignalDomain activeDomain  = SignalDomain::ALL;
+    SignalDomain activeDomain    = SignalDomain::ALL;
 
     // Sub-GHz tuning (300.0 - 928.0 MHz)
-    SubGhzPreset subGhzPreset  = SubGhzPreset::BAND_868;
-    float        subGhzFreqMHz = 868.35f;
-    float        subGhzStepMHz = 0.25f;
-    bool         subGhzSweepMode = true; // Sweep ±1.6 MHz around center to build spectrum
+    SubGhzPreset subGhzPreset    = SubGhzPreset::BAND_868;
+    float        subGhzFreqMHz   = 868.35f;
+    float        subGhzStepMHz   = 0.25f;
+    bool         subGhzSweepMode = true; // Sweep +/-1.6 MHz around center to build spectrum
 
     // 2.4 GHz channel control (0 = Fast channel-hop Ch 1..13, 1..14 = Lock single channel)
-    uint8_t wifiChannelFilter  = 0;
+    uint8_t wifiChannelFilter    = 0;
 
     // Automatic Squelch (NoiseFloor + squelchMarginDb) vs Manual RSSI threshold
-    bool   autoSquelch         = true;
-    int8_t squelchMarginDb     = 10;  // +4 .. +28 dB above real-time noiseFloorDbm
-    int8_t rssiThresholdDbm    = -90; // Manual threshold (-105 .. -45 dBm) when autoSquelch == false
+    bool   autoSquelch           = true;
+    int8_t squelchMarginDb       = 10;  // +4 .. +28 dB above real-time noiseFloorDbm
+    int8_t rssiThresholdDbm      = -90; // Manual threshold (-105 .. -45 dBm) when autoSquelch == false
 
     // Log-distance path-loss exponent n (2.0 = Free space, 2.7 = Indoor open, 3.3 = Walls)
-    float pathLossExponent     = 2.7f;
+    float pathLossExponent       = 2.7f;
 
     // Spatial radar outer ring range in meters (2.0, 5.0, 15.0, 50.0)
-    float radarMaxRangeM       = 15.0f;
+    float radarMaxRangeM         = 15.0f;
+
+    // Target Lock / Homing UID (0 = unlocked; when non-zero, Sonar & Homing follow only this UID)
+    uint32_t lockedSourceUid     = 0;
 
     int8_t effectiveSquelchDbm(float noiseFloorDbm) const {
         if (!autoSquelch) return rssiThresholdDbm;
@@ -137,28 +140,47 @@ struct FilterConfig {
     }
 };
 
-// A detected & spatially tracked signal emitter with 16-sector (22.5 deg) radiation lobe
+// Rich telemetry record for each spatially tracked signal emitter
 struct SignalSource {
     static constexpr uint8_t NUM_SECTORS = 16; // 16 x 22.5 deg = 360 deg
+    static constexpr uint8_t HISTORY_LEN = 24; // 24 historical RSSI samples for trend sparkline
 
     bool         active                   = false;
     bool         labelLocked              = false; // Preserves learned SSID / BLE name against generic frames
     uint32_t     uid                      = 0;
     SignalDomain domain                   = SignalDomain::MW_2G4;
-    char         label[18]                = {0};   // SSID, BLE name, "ESP-NOW", "VIDEO 2.4G", "DRONE", etc.
-    char         bandText[14]             = {0};   // e.g. "CH6 2437M", "433.92MHz", "18.4kHz", "940nm"
+
+    // Rich identity & protocol descriptors
+    char         label[22]                = {0};   // Full SSID, BLE name, "ESP-NOW", "VIDEO", etc.
+    char         addressOrUid[20]         = {0};   // Full MAC "AA:BB:CC:DD:EE:FF" or hardware/channel ID
+    char         protoText[16]            = {0};   // "802.11 Beacon", "Probe Req", "Apple FindMy", "SX1262 LoRa"...
+    char         bandText[14]             = {0};   // Compact "CH6 2437M", "433.92MHz", "18.8 kHz", "940nm ToF"
+
+    // Signal level, extremes & throughput statistics
     float        freqOrWave               = 0.0f;  // MHz for RF/MW, nm for IR/UV, Hz for Acoustic
     bool         isOpticalNm              = false;
     float        strengthDbm              = -99.0f;
+    float        peakDbm                  = -120.0f;
+    float        minDbm                   = 0.0f;
     float        rawMetric                = 0.0f;  // UV Index, SNR, Radar %, Freq Hz, or NFC delta
     float        distanceM                = 10.0f;
-    float        bearingDeg               = 0.0f;  // Centroid azimuth [0..360) of 16-sector radiation lobe
+    uint32_t     packetCount              = 0;     // Total packets / readings observed
+    uint32_t     byteRatePerSec           = 0;     // Smoothed throughput (B/s) for RF/Wi-Fi
+    uint32_t     windowBytes              = 0;
+    uint32_t     windowStartMs            = 0;
+    uint32_t     firstSeenMs              = 0;
+    uint32_t     lastSeenMs               = 0;
+
+    // Temporal RSSI history for approach/recede sparkline (oldest at [0], newest at [historyCount-1])
+    int8_t       rssiHistory[HISTORY_LEN] = {0};
+    uint8_t      historyCount             = 0;
+    uint32_t     lastHistSampleMs         = 0;
+
+    // Spatial azimuth & 16-sector (22.5 deg) radiation lobe
+    float        bearingDeg               = 0.0f;  // Centroid azimuth [0..360)
     uint8_t      lobeConfidence           = 0;     // 0..99% directional convergence confidence
     uint16_t     sectorMask               = 0;     // Bitmask of visited 22.5-deg heading sectors
     int8_t       sectorDbm[NUM_SECTORS]   = {0};   // Smoothed dBm per 22.5-deg angular sector
-    uint32_t     windowBytes              = 0;     // Throughput accumulator for Wi-Fi video/FPV detection
-    uint32_t     windowStartMs            = 0;
-    uint32_t     lastSeenMs               = 0;
 };
 
 // Snapshot of overall environment, IMU state & spectrum bins for MinimalUI
