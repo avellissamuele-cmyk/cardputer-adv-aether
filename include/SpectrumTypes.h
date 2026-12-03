@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // ============================================================================
-// SPECTRUM DOMAINS, BAND FILTERS, RADIATION LOBES & TELEMETRY TYPES (v2.2)
+// SPECTRUM DOMAINS, BAND FILTERS, RADIATION LOBES & TELEMETRY TYPES (v2.3)
 // ============================================================================
 
 enum class SignalDomain : uint8_t {
@@ -14,7 +14,7 @@ enum class SignalDomain : uint8_t {
     GNSS_L1,     // 1575.42 MHz L1/B1/E1 Satellites (Cap LoRa-1262 ATGM336H)
     MW_2G4,      // 2400 - 2483.5 MHz S-Band (802.11 Promiscuous/AP + NimBLE 5.0)
     MW_24G,      // 24.0 - 24.25 GHz K-Band FMCW Radar (Grove HLK-LD2410)
-    INFRARED,    // 780 nm - 14 um Optical/Thermal IR (Unit IR / ToF / TMOS PIR)
+    INFRARED,    // 780 nm - 14 um Optical/Thermal IR (Unit IR U002 / ToF / TMOS PIR)
     ULTRAVIOLET, // 240 - 400 nm UVA/UVB (LTR390 / VEML6075 / GUVA-S12SD)
     ACOUSTIC,    // 100 Hz - 21 kHz Audio & Ultrasonic (Onboard ES8311 MEMS Mic)
     COUNT
@@ -29,7 +29,7 @@ enum class RearCapMode : uint8_t {
 
 // 2.4 GHz Wi-Fi acquisition engine mode
 enum class Wifi24gMode : uint8_t {
-    HYBRID = 0,     // Continuous esp_wifi_set_promiscuous fast hop/lock + periodic AP probe
+    HYBRID = 0,     // Continuous esp_wifi_set_promiscuous fast hop/lock + fast boot & periodic AP scan
     PROMISCUOUS,    // Pure passive 802.11 promiscuous sniffer (Clients, IoT, Video, Drones, ESP-NOW)
     AP_ONLY         // Classic WiFi.scanNetworks() Access Point scanner
 };
@@ -76,7 +76,11 @@ struct ModuleConfig {
     bool        audioClickEnabled  = false; // ES8311 + NS4150B Geiger/Sonar click
     bool        micOnline          = false; // Onboard ES8311 MEMS Microphone
     bool        acousticMicEnabled = true;  // Audio & near-ultrasonic tone/emitter detector
-    bool        irBeaconTxEnabled  = false; // Periodic 38kHz test pulse on G44
+    bool        irBeaconTxEnabled  = false; // Periodic 38kHz 940nm test pulse on G44 + U002 G2
+
+    // microSD Automatic Data Logger (Shared SPI G40/G39/G14, CS=G12)
+    bool        sdCardOnline       = false;
+    bool        sdLoggingEnabled   = true;
 
     // Cap submodules (auto-enabled when corresponding Cap chip responds)
     bool    subGhzEnabled       = false;
@@ -87,10 +91,11 @@ struct ModuleConfig {
     bool    gnssEnabled         = false;
     bool    gnssOnline          = false;
 
-    // External Grove HY2.0-4P sensors (Cap PORT.A In_I2C G8/G9 & Side PORT.CUSTOM Ex_I2C G2/G1)
+    // External Grove HY2.0-4P sensors (Cap PORT.A In_I2C G8/G9 & Side PORT.CUSTOM G2/G1)
     bool extExI2cActive         = false; // True if I2C sensors were found on M5.Ex_I2C (I2C_NUM_0 G2/G1)
-    bool extIrRxEnabled         = false;
-    bool extIrUnitOnline        = false; // 38kHz demodulated IR receiver on G1
+    bool extIrRxEnabled         = true;  // Auto-armed for M5Stack Unit IR SKU:U002 on G1 when Grove is free
+    bool extIrUnitOnline        = false; // Confirmed Unit IR U002 (via optical loopback or received 38kHz burst)
+    bool extIrTxG2Available     = false; // True when Grove G2 is configured as U002 940nm IR TX output
     bool extTmosOnline          = false; // STHS34PF80 @ 0x5A (5-14um Far-IR)
     bool extTofOnline           = false; // VL53L0X @ 0x29 (940nm Laser ToF)
 
@@ -151,10 +156,10 @@ struct SignalSource {
     SignalDomain domain                   = SignalDomain::MW_2G4;
 
     // Rich identity & protocol descriptors
-    char         label[22]                = {0};   // Full SSID, BLE name, "ESP-NOW", "VIDEO", etc.
-    char         addressOrUid[20]         = {0};   // Full MAC "AA:BB:CC:DD:EE:FF" or hardware/channel ID
-    char         protoText[16]            = {0};   // "802.11 Beacon", "Probe Req", "Apple FindMy", "SX1262 LoRa"...
-    char         bandText[14]             = {0};   // Compact "CH6 2437M", "433.92MHz", "18.8 kHz", "940nm ToF"
+    char         label[22]                = {0};   // Full SSID, BLE name, "IR U002 NEC", "ESP-NOW", etc.
+    char         addressOrUid[20]         = {0};   // Full MAC "AA:BB:CC:DD:EE:FF" or "NEC A:0x04 C:0x08"
+    char         protoText[16]            = {0};   // "802.11 Beacon", "IR NEC 38kHz", "Apple FindMy"...
+    char         bandText[14]             = {0};   // Compact "CH6 2437M", "940nm 38k", "433.92MHz"
 
     // Signal level, extremes & throughput statistics
     float        freqOrWave               = 0.0f;  // MHz for RF/MW, nm for IR/UV, Hz for Acoustic
@@ -162,7 +167,7 @@ struct SignalSource {
     float        strengthDbm              = -99.0f;
     float        peakDbm                  = -120.0f;
     float        minDbm                   = 0.0f;
-    float        rawMetric                = 0.0f;  // UV Index, SNR, Radar %, Freq Hz, or NFC delta
+    float        rawMetric                = 0.0f;  // UV Index, SNR, Radar %, Freq Hz, IR pulses, or NFC delta
     float        distanceM                = 10.0f;
     uint32_t     packetCount              = 0;     // Total packets / readings observed
     uint32_t     byteRatePerSec           = 0;     // Smoothed throughput (B/s) for RF/Wi-Fi
@@ -183,7 +188,7 @@ struct SignalSource {
     int8_t       sectorDbm[NUM_SECTORS]   = {0};   // Smoothed dBm per 22.5-deg angular sector
 };
 
-// Snapshot of overall environment, IMU state & spectrum bins for MinimalUI
+// Snapshot of overall environment, IMU state, SD logger metrics & spectrum bins for MinimalUI
 struct EnvironmentState {
     EnvironmentProfile profile           = EnvironmentProfile::QUIET_CHAMBER;
     float              headingDeg        = 0.0f;   // 3D tilt-compensated BMI270 yaw [0..360)
@@ -194,14 +199,23 @@ struct EnvironmentState {
     uint8_t            gnssSats          = 0;      // Satellites used in fix
     uint8_t            gnssInView        = 0;      // Satellites tracked in sky ($xxGSV)
     bool               gnssFix           = false;
+    bool               gnssTimeValid     = false;
     double             gnssLat           = 0.0;
     double             gnssLon           = 0.0;
+    char               gnssUtc[28]       = {0};    // "YYYY-MM-DD HH:MM:SS" when GNSS date/time valid
     float              uvIndex           = 0.0f;
     float              acousticDb        = -90.0f;
     float              acousticFreqHz    = 0.0f;
-    float              noiseFloorDbm     = -96.0f; // Live RF noise floor (ESP32-S3 + Sub-GHz quartile)
-    int8_t             squelchDbm        = -86;    // Active squelch threshold (Auto NF+dB or Manual)
+    float              noiseFloorDbm     = -95.0f; // Live RF noise floor (ESP32-S3 + Sub-GHz quartile)
+    int8_t             squelchDbm        = -85;    // Active squelch threshold (Auto NF+dB or Manual)
     uint8_t            nfcBaselineAmp    = 0;
     uint8_t            nfcLiveAmp        = 0;
+
+    // microSD Logger live statistics
+    uint16_t           sdSessionId       = 0;      // Active session number (SESS_0001..9999)
+    uint32_t           sdLoggedRows      = 0;      // Total rows written to SESS_XXXX_TIMELINE.csv
+    uint16_t           sdUniqueSources   = 0;      // Unique sources archived in session catalog
+    uint32_t           sdLastWriteMs     = 0;      // Timestamp of latest SD flush (for UI pulse)
+
     uint8_t            spectrumBins[32]  = {0};    // 0..100 normalized amplitude across active band
 };

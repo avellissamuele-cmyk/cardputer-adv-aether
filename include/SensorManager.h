@@ -8,6 +8,7 @@
 #include <freertos/task.h>
 #include "HardwareConfig.h"
 #include "SpectrumTypes.h"
+#include "SdLogger.h"
 
 class SensorManager {
 public:
@@ -15,13 +16,13 @@ public:
 
     SensorManager();
 
-    // Initialize buses, calibrate IMU bias, auto-probe Caps/Grove/Mic/NFC, and launch Core 0 worker
+    // Initialize buses, calibrate IMU bias, auto-probe Caps/Grove/U002/SD, and launch Core 0 worker
     void begin();
 
     // Core 1 real-time service (~110 Hz 3D tilt-compensated IMU, keyboard IRQ watchdog, Homing/Sonar click)
     void updateCore1(uint32_t nowMs);
 
-    // Core 0 acquisition step (called automatically by Core 0 FreeRTOS task; public for testing)
+    // Core 0 acquisition step (called automatically by Core 0 FreeRTOS task; public for deterministic testing)
     void runAcquisitionStep(uint32_t nowMs);
 
     // Cross-core mutex for M5.In_I2C (I2C_NUM_1 G8/G9: shared by TCA8418, BMI270, ES8311, PORT.A)
@@ -36,6 +37,8 @@ public:
     void requestAutoDetect();
     void requestRearCap(RearCapMode mode);
     void requestZeroHeadingAndCalibrate();
+    void requestSdDumpNow();
+    bool consumeSdDumpResult(bool& outSuccess, uint16_t& outSessionId, uint16_t& outUniqueCount);
     void clearSources();
 
     // Target Lock / Homing controls ('L' key)
@@ -76,6 +79,7 @@ public:
     const FilterConfig&     filters() const     { return _filt; }
     const EnvironmentState& environment() const { return _env; }
     const SignalSource*     sources() const     { return _sources; }
+    const SdLogger&         sdLogger() const    { return _sdLogger; }
 
     size_t getFilteredSources(const SignalSource* outList[], size_t maxCount) const;
 
@@ -84,6 +88,16 @@ public:
                              const char* addrStr, const char* protoStr,
                              uint8_t channel, float freqMHz, int8_t rssiDbm, int8_t refRssiAt1m,
                              int8_t hwNoiseFloorDbm, uint16_t pktBytes, bool isHighRateCandidate);
+
+    // Deterministic pulse injection hook for M5Stack Unit IR (SKU: U002) protocol decoder verification
+    void injectIrPulseFrame(const uint16_t* durationsUs, size_t count);
+
+    // Decode alternating [markUs, spaceUs, markUs...] IR bursts (NEC/NEC-Ext/Samsung/Sony SIRC/RC5/RAW)
+    static bool decodeIrPulseFrame(const uint16_t* dur, size_t count,
+                                   char* outLabel, size_t labelSize,
+                                   char* outCode,  size_t codeSize,
+                                   char* outProto, size_t protoSize,
+                                   bool& outIsRepeat);
 
 private:
     struct RfRingEvent {
@@ -103,7 +117,13 @@ private:
         uint32_t     timestampMs;
     };
 
-    static constexpr size_t RF_RING_SIZE = 64;
+    struct PendingSdEvent {
+        char         tag[14];
+        SignalSource src;
+    };
+
+    static constexpr size_t RF_RING_SIZE   = 64;
+    static constexpr size_t SD_EVENT_QUEUE = 12;
 
     mutable SemaphoreHandle_t _inI2cMutex = nullptr;
     mutable SemaphoreHandle_t _stateMutex = nullptr;
@@ -113,24 +133,33 @@ private:
     FilterConfig     _filt;
     EnvironmentState _env;
     SignalSource     _sources[MAX_SOURCES];
+    SdLogger         _sdLogger;
 
-    // Deferred hardware commands from Core 1 UI -> Core 0 Worker
-    volatile bool        _pendingAutoDetect  = false;
-    volatile bool        _pendingCapChange   = false;
-    volatile RearCapMode _pendingCapMode     = RearCapMode::NONE;
-    volatile bool        _pendingGroveReconf = false;
-    volatile bool        _pendingWifiSync    = false;
-    volatile bool        _pendingBleSync     = false;
-    volatile bool        _pendingAudioSync   = false;
-    volatile bool        _pendingFreqSync    = false;
-    volatile bool        _pendingImuCalib    = false;
+    // Deferred hardware & SD commands from Core 1 UI -> Core 0 Worker
+    volatile bool        _pendingAutoDetect    = false;
+    volatile bool        _pendingCapChange     = false;
+    volatile RearCapMode _pendingCapMode       = RearCapMode::NONE;
+    volatile bool        _pendingGroveReconf   = false;
+    volatile bool        _pendingWifiSync      = false;
+    volatile bool        _pendingBleSync       = false;
+    volatile bool        _pendingAudioSync     = false;
+    volatile bool        _pendingFreqSync      = false;
+    volatile bool        _pendingImuCalib      = false;
+    volatile bool        _pendingSdRemount     = false;
+    volatile bool        _pendingSdManualDump  = false;
+    volatile bool        _sdDumpResultReady    = false;
+    volatile bool        _sdDumpResultOk       = false;
+
+    PendingSdEvent       _sdEventQueue[SD_EVENT_QUEUE];
+    uint8_t              _sdEventHead          = 0;
+    uint8_t              _sdEventTail          = 0;
 
     // Lock-free/spinlock RF packet ring buffer fed by Wi-Fi Promiscuous & NimBLE callbacks
     RfRingEvent       _rfRing[RF_RING_SIZE];
     volatile uint8_t  _rfHead            = 0;
     volatile uint8_t  _rfTail            = 0;
     volatile uint32_t _wifiPktCounter    = 0;
-    volatile int8_t   _latestHwNoiseDbm  = -96;
+    volatile int8_t   _latestHwNoiseDbm  = -95;
 
     // RadioLib instances (owned exclusively by Core 0 after boot)
     Module*  _radioMod = nullptr;
@@ -143,15 +172,22 @@ private:
     char           _nmeaLine[96] = {0};
     uint8_t        _nmeaPos      = 0;
 
-    // Track whether each external I2C sensor lives on M5.In_I2C (false: G8/G9) or M5.Ex_I2C (true: G2/G1)
-    bool _uvOnExI2C       = false;
-    bool _tmosOnExI2C     = false;
-    bool _tofOnExI2C      = false;
-    bool _irIsrAttached   = false;
-    bool _promiscActive   = false;
-    bool _wifiScanRunning = false;
-    bool _micCapturing    = false;
-    bool _spkActive       = true;
+    // External sensor bus state & Wi-Fi/BLE/Audio runtime flags
+    bool _uvOnExI2C          = false;
+    bool _tmosOnExI2C        = false;
+    bool _tofOnExI2C         = false;
+    bool _irIsrAttached      = false;
+    bool _promiscActive      = false;
+    bool _wifiScanRunning    = false;
+    bool _initialApScanDone  = false;
+    bool _micCapturing       = false;
+    bool _spkActive          = true;
+
+    // Last decoded Unit IR U002 NEC command (for accurate NEC Repeat frames)
+    bool     _lastIrCodeValid = false;
+    char     _lastIrLabel[22] = {0};
+    char     _lastIrCode[20]  = {0};
+    uint32_t _lastIrDecodeMs  = 0;
 
     // 3D Tilt-Compensated IMU state (Core 1)
     float    _gyroBias[3]      = {0.0f, 0.0f, 0.0f};
@@ -165,6 +201,7 @@ private:
     // Core 0 acquisition timers & buffers
     uint32_t _lastHopMs          = 0;
     uint32_t _lastWifiTrigMs     = 0;
+    uint32_t _wifiScanStartMs    = 0;
     uint32_t _lastPktRateMs      = 0;
     uint32_t _lastSubGhzMs       = 0;
     uint32_t _lastNfcMs          = 0;
@@ -193,7 +230,8 @@ private:
     void calibrateImuGyroBias(uint16_t samples = 40);
     void updateImuHeading(uint32_t nowMs);
 
-    // Wi-Fi Promiscuous + NimBLE continuous async engines
+    // Wi-Fi Promiscuous + Coexistence + NimBLE continuous async engines
+    void applyRadioCoexistence();
     void syncWifiEngine();
     void syncBleEngine();
     void syncAudioCodecRoute();
@@ -212,13 +250,18 @@ private:
     bool    probeAndTareST25R3916();
     uint8_t measureST25R3916Field();
 
-    // External I2C & UART sensor probes
+    // External I2C, UART & M5Stack Unit IR (SKU: U002) probes + carrier TX
     bool initLTR390(bool useExI2C);
     bool initVEML6075(bool useExI2C);
     bool initSTHS34PF80(bool useExI2C);
     bool initVL53L0X(bool useExI2C);
     bool probeLd2410Radar(uint32_t timeoutMs);
-    bool probeGroveIrReceiver();
+    bool probeU002IrLoopback();
+    void emitIrCarrierBurst38kHz(uint16_t durationUs, bool includeG44, bool includeU002G2);
+
+    // microSD Logger helpers (Core 0)
+    void queueSdEventLocked(const char* tag, const SignalSource& src);
+    void flushSdEventsAndSyncStats(uint32_t nowMs);
 
     // Per-domain pollers (Core 0)
     void updateWifi24G(uint32_t nowMs);
