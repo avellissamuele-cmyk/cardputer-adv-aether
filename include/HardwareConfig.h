@@ -17,7 +17,7 @@ constexpr int LCD_RST     = 33;
 constexpr int LCD_BL      = 38; // Also gates Stamp-S3A RGB LED power supply
 
 // --- System I2C Bus (M5.In_I2C on ESP32-S3 I2C_NUM_1: BMI270, ES8311, TCA8418, Cap PORT.A) ---
-// IMPORTANT: Never call Arduino Wire1.begin()/end() — Wire1 uses I2C_NUM_1 and would shut down
+// IMPORTANT: Never call Arduino Wire1.begin()/end() - Wire1 uses I2C_NUM_1 and would shut down
 // M5.In_I2C, disabling the TCA8418RTWR keyboard! Use M5.Ex_I2C (I2C_NUM_0) for Grove G2/G1.
 constexpr int SYS_I2C_SDA = 8;
 constexpr int SYS_I2C_SCL = 9;
@@ -35,16 +35,20 @@ constexpr int IR_TX       = 44; // Built-in 940nm IR Emitter (TX only)
 constexpr int BAT_ADC     = 10; // Battery voltage divider ADC
 
 // --- Shared SPI Bus (microSD + Rear EXT 2.54-14P Cap-Bus) ---
+// IMPORTANT: SD_CS_PIN (G12), RF_CS/LORA_NSS (G5), and NFC_CS (G6) share SCK/MISO/MOSI.
+// All inactive CS lines MUST be driven HIGH before any SPI or SD transaction.
 constexpr int SPI_SCK_PIN  = 40;
 constexpr int SPI_MOSI_PIN = 14;
 constexpr int SPI_MISO_PIN = 39;
-constexpr int SD_CS_PIN    = 12; // Must be pulled HIGH before Cap SPI access
+constexpr int SD_CS_PIN    = 12;
 
-// --- Host Side Grove HY2.0-4P (PORT.CUSTOM) ---
-// Supports M5.Ex_I2C (I2C_NUM_0: SDA=G2, SCL=G1), HLK-LD2410 24GHz Radar (UART1),
-// Unit IR (38kHz RX on G1), or Analog UV (GUVA-S12SD on G1)
-constexpr int GROVE_YELLOW = 2;  // G2 (SDA / TX / OUT)
-constexpr int GROVE_WHITE  = 1;  // G1 (SCL / RX / IN)
+// --- Host Side Grove HY2.0-4P (PORT.CUSTOM) & M5Stack Unit IR (SKU: U002, 940nm) ---
+// Supports M5Stack Unit IR SKU:U002 (G2 = 940nm TX LED, G1 = 38kHz active-low IRM-3638T RX),
+// M5.Ex_I2C (I2C_NUM_0: SDA=G2, SCL=G1), HLK-LD2410 24GHz Radar (UART1), or GUVA-S12SD (G1).
+constexpr int GROVE_YELLOW   = 2; // G2: Unit IR U002 TX (940nm) / Ex_I2C SDA / UART TX
+constexpr int GROVE_WHITE    = 1; // G1: Unit IR U002 RX (38kHz) / Ex_I2C SCL / UART RX
+constexpr int U002_IR_TX_PIN = GROVE_YELLOW;
+constexpr int U002_IR_RX_PIN = GROVE_WHITE;
 
 // --- Rear EXT 2.54-14P Expansion Bus (Cap-Bus) ---
 constexpr int EXT_PIN1_G3   = 3;  // RESET (LoRa) / POWER_EN (Cap CC1101)

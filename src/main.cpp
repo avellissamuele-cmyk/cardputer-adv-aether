@@ -4,11 +4,11 @@
 #include "MinimalUI.h"
 
 // ============================================================================
-// AETHER // ADV v2.2 — Dual-Core Multi-Spectrum Spatial Signal Analyzer
+// AETHER // ADV v2.3 - Dual-Core Multi-Spectrum Spatial Signal Analyzer
 // Board: M5Stack Cardputer-Adv (SKU: K132-Adv, Stamp-S3A / ESP32-S3FN8)
 // Architecture:
-//   - Core 0 (PRO_CPU): Continuous 802.11 Promiscuous Sniffer, NimBLE Async,
-//                       CC1101/SX1262 Sub-GHz, ST25R3916 NFC, GNSS, Grove/I2C, MEMS Mic
+//   - Core 0 (PRO_CPU): 802.11 Promiscuous+AP, NimBLE Coex, CC1101/SX1262, NFC,
+//                       GNSS, Unit IR U002 Decoder, Grove/I2C, MEMS Mic, microSD Logger
 //   - Core 1 (APP_CPU): 30 FPS Double-Buffered UI, Source Inspector, 110 Hz 3D BMI270 IMU
 // ============================================================================
 
@@ -27,17 +27,17 @@ void setup() {
     M5Cardputer.begin(cfg, true);
     M5Cardputer.Speaker.setVolume(64);
 
-    // Hardware POST splash while calibrating BMI270 bias & probing Caps/Grove
+    // Hardware POST splash while calibrating BMI270 bias & probing Caps/Grove/U002/SD
     M5Cardputer.Display.setRotation(1);
     M5Cardputer.Display.fillScreen(M5Cardputer.Display.color565(8, 10, 15));
     M5Cardputer.Display.drawFastHLine(20, 58, 200, M5Cardputer.Display.color565(36, 52, 74));
     M5Cardputer.Display.setTextColor(M5Cardputer.Display.color565(56, 189, 248));
     M5Cardputer.Display.setTextSize(1);
     M5Cardputer.Display.setCursor(46, 44);
-    M5Cardputer.Display.print("A E T H E R  //  A D V  v2.2");
+    M5Cardputer.Display.print("A E T H E R  //  A D V  v2.3");
     M5Cardputer.Display.setTextColor(M5Cardputer.Display.color565(148, 163, 184));
-    M5Cardputer.Display.setCursor(28, 68);
-    M5Cardputer.Display.print("Taratura IMU, NFC e sensori...");
+    M5Cardputer.Display.setCursor(24, 68);
+    M5Cardputer.Display.print("Taratura IMU, U002, NFC e SD...");
 
     // Calibrate IMU, probe Caps/sensors, auto-tare NFC, and launch Core 0 RF worker
     g_sensors.begin();

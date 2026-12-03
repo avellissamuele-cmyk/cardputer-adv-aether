@@ -61,6 +61,7 @@ const ManualRow kChapComandi[] = {
     {"TAB",        "Scorre le 4 viste princ.", 0},
     {"1 2 3 4",    "Salta a Radar/Spet/Mod/Li",0},
     {"H oppure ?", "Apre/chiude il manuale",   0},
+    {"D",          "Salva report subito su SD",1},
     {"B / G0",     "Cicla solo bande attive",  1},
     {"` (ESC)",    "Chiude scheda o TUTTE",    1},
     {"L",          "Target Lock Homing ON/OFF",2},
@@ -71,7 +72,7 @@ const ManualRow kChapComandi[] = {
     {"S",          "Pausa / Riprendi scans.",  3},
     {"Z",          "Bussola 0d + Tara IMU 3D", 3},
     {"M",          "Audio Geiger/Sonar ON/OFF",3},
-    {"A",          "Rileva HW + Tara NFC",     4},
+    {"A",          "Rileva HW/U002/SD + NFC",  4},
     {"C",          "Pulisci lista e picchi",   4},
     {"CONTESTO",   "Navigazione nelle viste:", 6},
     {";  e  .",    "Scorre su/giu (anche ten)",2},
@@ -86,7 +87,7 @@ const ManualRow kChapIspettore[] = {
     {",  e  /",    "Cambia 3 sottopagine",     0},
     {";  e  .",    "Cambia sorgente live",     0},
     {"ESC / BKSP", "Torna a Radar o Lista",    0},
-    {"1:IDENTITA", "Nome, MAC/UID, Protocollo",6},
+    {"1:IDENTITA", "Nome, MAC/Codice IR, Prot",6},
     {"Pkt & Rate", "Totale pacchetti e KB/s",  1},
     {"2:POTENZA",  "RSSI, Picco, Min e SNR",   6},
     {"Sparkline",  "24 barre: AVVIC./ALLONT.", 1},
@@ -96,19 +97,19 @@ const ManualRow kChapIspettore[] = {
     {"Bussola 3D", "BMI270 compensato grav.:", 3},
     {"Inclinaz.",  "Preciso anche a 45-90 deg",3},
     {"LOCK [L]",   "Fissa Radar/Sonar su 1 ID",5},
-    {"Tono 2.8k",  "Click rapido avvicinand.", 5}
+    {"DUMP [D]",   "Esporta catalogo su SD",   4}
 };
 
 // Chapter 3: RF & FILTRI (Wi-Fi Sniffer, Squelch, Sub-GHz & Path-Loss)
 const ManualRow kChapFiltri[] = {
-    {"MODI WI-FI", "Motore 2.4 GHz su Core 0:",6},
-    {"SNIFF+AP",   "Promiscuo + sweep AP(14s)",1},
+    {"MODI WI-FI", "Motore 2.4 GHz + Coex BLE",6},
+    {"SNIFF+AP",   "Sniffer + scan AP al boot",1},
     {"SNIFFER",    "100% passivo zero-TX",     1},
     {"SOLO AP",    "Scansione classica router",1},
     {"HOP 1-13",   "Salto rapido 65ms canali", 0},
     {"LOCK CH",    "Fissa 1 canale: RSSI 40Hz",0},
     {"SQUELCH",    "Filtro soglia rumore RF:", 6},
-    {"NF (dBm)",   "Rumore fondo HW / Sub-GHz",4},
+    {"NF (dBm)",   "Rumore fondo HW filtrato", 4},
     {"AUTO +dB",   "Soglia = NF + margine (Q)",1},
     {"Manuale",    "Taglio fisso -105..-45dBm",2},
     {"SUB-GHZ",    "Analisi 300-928 MHz:",     6},
@@ -120,28 +121,28 @@ const ManualRow kChapFiltri[] = {
     {"n = 3.3+",   "Muri spessi / ostacoli",   3}
 };
 
-// Chapter 4: MODULI & CAP (Official Hardware, Pins & Codec Sharing)
+// Chapter 4: MODULI & CAP (Official Hardware, Unit IR U002 & microSD)
 const ManualRow kChapModuli[] = {
-    {"STATO LED",  "Indicatori in 3:MODULI:",  6},
-    {"Verde",      "Modulo attivo e rilevato", 1},
-    {"Giallo",     "Rilevato ma spento",       2},
-    {"Azzurro",    "Attivo in ascolto passivo",0},
-    {"Grigio",     "Hardware non collegato",   4},
-    {"CAP EXT14P", "Spegnere prima d'inserir:",6},
+    {"MICROSD",    "SPI condiviso G12 FAT32:", 6},
+    {"/AETHER..",  "Cartella /AETHER_LOGS/",   4},
+    {"TIMELINE",   "CSV auto 12s + nuovi ev.", 1},
+    {"SUMMARY",    "Report TXT+CSV leggibile", 1},
+    {"Tasto D",    "Salva istantaneo su SD",   0},
+    {"UNIT U002",  "M5 Unit IR 940nm Grove:",  6},
+    {"G1 Bianco",  "RX 38kHz NEC/SIRC/RC5/Sam",2},
+    {"G2 Giallo",  "TX LED 940nm + G44 int.",  2},
+    {"CAP EXT14P", "Slot posteriore SPI/UART:",6},
     {"Cap U219",   "CC1101(G5) + NFC ST25(G6)",0},
-    {"SP3T U219",  "Switch auto G13+GDO2",     0},
-    {"Tara NFC",   "Auto-tara bobina al boot", 4},
-    {"Cap U214",   "SX1262 LoRa + IOExp 0x43", 1},
-    {"GNSS U214",  "ATGM336H UART1 G15/13 L1", 1},
+    {"Cap U214",   "SX1262 LoRa + GNSS G15/13",1},
     {"AUDIO I2S",  "Condivisione ES8311:",     6},
     {"Mic vs Spk", "Sonar(M) sospende Mic",    5},
-    {"GROVE G2/1", "Bus Ex_I2C(I2C0) isolato:",6},
+    {"ALTRI EXT",  "Grove G2/G1 o PORT.A:",    6},
     {"LD2410 24G", "Radar UART1 256k(no U214)",2},
-    {"IR / ToF",   "G1 38k, VL53 0x29, 0x5A",  2},
+    {"ToF / TMOS", "VL53 0x29, STHS 0x5A I2C", 2},
     {"Sensori UV", "LTR390 0x53, 0x10, GUVA",  3}
 };
 
-// Chapter 5: GLOSSARIO (Source Labels, Metrics & Domain Colors)
+// Chapter 5: GLOSSARIO (Source Labels, IR Codes, SD & Domain Colors)
 const ManualRow kChapGlossario[] = {
     {"SIGLE RF",   "Etichette sorgenti 2.4G:", 6},
     {"SMARTPH",    "Telefono in Probe Request",1},
@@ -149,14 +150,14 @@ const ManualRow kChapGlossario[] = {
     {"IOT/STA",    "Client Wi-Fi / nodo IoT",  1},
     {"HIDDEN",     "Access Point SSID occulto",2},
     {"VIDEO",      "Stream Wi-Fi >26 KB/s",    5},
-    {"FPV/RAW",    "Broadcast raw / video FPV",5},
     {"ESP-NOW",    "Link diretto Espressif",   0},
     {"DRONE",      "OUI DJI / Parrot / OpenID",2},
     {"AIRTAG",     "Tracker Apple FindMy BLE", 0},
-    {"ALTRI DOM.", "Sensori multi-spettro:",   6},
-    {"TAG/READER", "Tag passivo o lettore NFC",4},
+    {"IR & SD",    "Infrarosso U002 & Log SD:",6},
+    {"NEC/SIRC",   "Cod. hex telecomando U002",2},
+    {"RC5 / SAM",  "Philips RC5 / Samsung IR", 2},
+    {"SCADUTA",    "Sorgente salvata in SESS", 4},
     {"ULTRASUONI", "Portante MEMS 15.5-21kHz", 5},
-    {"NF/Sq/SNR",  "Fondo / Soglia / Margine", 0},
     {"COLORI",     "Legenda 8 domini spettro:",6},
     {"Verde/Cian", "2.4G Smeraldo | SUBG Cian",1},
     {"Menta/Blu",  "NFC Menta | GNSS Azzurro", 4},
@@ -401,10 +402,16 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
         _canvas.drawFastHLine(0, 16, 240, rgb(36, 52, 74));
         _canvas.setTextColor(rgb(56, 189, 248));
         _canvas.setCursor(6, 4);
-        _canvas.print("AETHER // ADV v2.2");
-        _canvas.setTextColor(rgb(148, 163, 184));
+        _canvas.print("AETHER // ADV v2.3");
+        _canvas.setTextColor(_snapMods.sdCardOnline ? rgb(52, 211, 153) : rgb(148, 163, 184));
         _canvas.setCursor(132, 4);
-        _canvas.print("AUTO-POST C0+C1");
+        if (_snapMods.sdCardOnline) {
+            char sdBoot[20];
+            snprintf(sdBoot, sizeof(sdBoot), "SD SESS_%04u", _snapEnv.sdSessionId);
+            _canvas.print(sdBoot);
+        } else {
+            _canvas.print("AUTO-POST C0+C1");
+        }
 
         _canvas.fillCircle(9, 26, 2, rgb(52, 211, 153));
         _canvas.setTextColor(rgb(203, 213, 225));
@@ -452,13 +459,13 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
 
         bool hasExt = _snapMods.extMw24gOnline || _snapMods.extIrUnitOnline ||
                       _snapMods.extTmosOnline  || _snapMods.extTofOnline    || _snapMods.extUvI2cOnline;
-        _canvas.fillCircle(9, 65, 2, hasExt ? rgb(251, 191, 36) : rgb(100, 116, 139));
+        _canvas.fillCircle(9, 65, 2, (hasExt || _snapMods.extIrRxEnabled) ? rgb(251, 191, 36) : rgb(100, 116, 139));
         _canvas.setTextColor(rgb(203, 213, 225));
         _canvas.setCursor(16, 61);
         _canvas.print("Esterni:");
         char extBuf[28] = {0};
         if (!hasExt) {
-            snprintf(extBuf, sizeof(extBuf), "Nessun modulo Grove");
+            snprintf(extBuf, sizeof(extBuf), _snapMods.extIrRxEnabled ? "Unit IR U002 Pronta" : "Nessun modulo Grove");
         } else {
             size_t pos = 0;
             auto appendTag = [&](const char* t) {
@@ -469,10 +476,10 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
             if (_snapMods.extMw24gOnline)  appendTag("24G");
             if (_snapMods.extTmosOnline)   appendTag("TMOS");
             if (_snapMods.extTofOnline)    appendTag("ToF");
-            if (_snapMods.extIrUnitOnline) appendTag("IR");
+            if (_snapMods.extIrUnitOnline) appendTag("U002-IR");
             if (_snapMods.extUvI2cOnline)  appendTag(_snapMods.uvModel == UvSensorModel::LTR390_I2C ? "LTR390" : "VEML");
         }
-        _canvas.setTextColor(hasExt ? rgb(251, 191, 36) : rgb(130, 144, 164));
+        _canvas.setTextColor((hasExt || _snapMods.extIrRxEnabled) ? rgb(251, 191, 36) : rgb(130, 144, 164));
         _canvas.setCursor(78, 61);
         _canvas.print(extBuf);
 
@@ -503,7 +510,7 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
         _canvas.fillRect(0, 122, 240, 13, rgb(10, 14, 20));
         _canvas.setTextColor(rgb(120, 136, 156));
         _canvas.setCursor(6, 125);
-        _canvas.print("INVIO: Scheda Sorg.  H: Manuale");
+        _canvas.print("INVIO:Scheda  D:Salva SD  H:Manuale");
 
         _canvas.pushSprite(0, 0);
         delay(18);
@@ -577,11 +584,11 @@ void MinimalUI::handleModuleToggle(int idx) {
             break;
         case 9:
             _sensors.toggleModuleById(9);
-            showToast(!_snapMods.extIrRxEnabled ? "Infrarosso RX: ATTIVO" : "Infrarosso RX: SPENTO", rgb(251, 146, 60));
+            showToast(!_snapMods.extIrRxEnabled ? "Unit IR U002 RX: ON" : "Unit IR U002 RX: OFF", rgb(251, 146, 60));
             break;
         case 10:
             _sensors.toggleModuleById(10);
-            showToast(!_snapMods.irBeaconTxEnabled ? "Beacon IR 38kHz: ON" : "Beacon IR 38kHz: OFF", rgb(251, 146, 60));
+            showToast(!_snapMods.irBeaconTxEnabled ? "Beacon IR G44+G2: ON" : "Beacon IR G44+G2: OFF", rgb(251, 146, 60));
             break;
         case 11:
             _sensors.toggleModuleById(11);
@@ -590,6 +597,10 @@ void MinimalUI::handleModuleToggle(int idx) {
         case 12:
             _sensors.toggleModuleById(12);
             showToast(!_snapMods.audioClickEnabled ? "Audio Sonar: ATTIVO" : "Audio Sonar: MUTO", rgb(226, 232, 240));
+            break;
+        case 13:
+            _sensors.toggleModuleById(13);
+            showToast(!_snapMods.sdLoggingEnabled ? "Auto-Log SD: ATTIVO" : "Auto-Log SD: PAUSA", rgb(52, 211, 153));
             break;
         default: break;
     }
@@ -863,9 +874,14 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
         handleModuleToggle(12);
         return;
     }
+    if (charJust('d', 'D')) {
+        _sensors.requestSdDumpNow();
+        showToast("Salvataggio su microSD...", rgb(52, 211, 153), 1400);
+        return;
+    }
     if (charJust('a', 'A')) {
         _sensors.requestAutoDetect();
-        showToast("Rilevamento HW + Tara NFC", rgb(56, 189, 248), 1500);
+        showToast("Rilevamento HW, U002 e SD", rgb(56, 189, 248), 1500);
         return;
     }
     if (charJust('c', 'C') || backTrig) {
@@ -874,7 +890,7 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
         _sensors.clearSources();
         memset(_peakBins, 0, sizeof(_peakBins));
         _selectedSrcIdx = 0;
-        showToast("Storico segnali pulito", rgb(148, 163, 184));
+        showToast("Lista live pulita (SD intatta)", rgb(148, 163, 184));
         return;
     }
 
@@ -934,7 +950,7 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
             }
         }
     } else if (_page == UIPage::MODULE_MATRIX) {
-        constexpr int TOTAL_MODS = 13;
+        constexpr int TOTAL_MODS = 14;
         if (upTrig)   _moduleCursor = (_moduleCursor + TOTAL_MODS - 1) % TOTAL_MODS;
         if (downTrig) _moduleCursor = (_moduleCursor + 1) % TOTAL_MODS;
         if (enterTrig || spaceTrig || leftTrig || rightTrig) {
@@ -985,15 +1001,28 @@ void MinimalUI::drawTopBar(uint32_t nowMs) {
         capCol = _snapMods.rearCapOnline ? rgb(52, 211, 153) : rgb(248, 113, 113);
     }
     _canvas.setTextColor(capCol);
-    _canvas.setCursor(102, 3);
+    _canvas.setCursor(100, 3);
     _canvas.print(capStr);
 
-    // Target Lock ('LOCK') / Sonar ('SND') / Auto-Squelch ('ASQ') indicator
+    // Target Lock ('LOCK') / microSD Logger ('SD OK' / 'SD*') / Sonar ('SND') / Auto-Squelch ('ASQ')
     if (_snapFilt.lockedSourceUid != 0) {
-        _canvas.fillRoundRect(140, 2, 26, 10, 2, rgb(251, 191, 36));
+        _canvas.fillRoundRect(139, 2, 26, 10, 2, rgb(251, 191, 36));
         _canvas.setTextColor(rgb(10, 14, 20));
-        _canvas.setCursor(142, 3);
+        _canvas.setCursor(141, 3);
         _canvas.print("LOCK");
+    } else if (_snapMods.sdCardOnline && _snapMods.sdLoggingEnabled) {
+        bool justWrote = (_snapEnv.sdLastWriteMs > 0 && nowMs >= _snapEnv.sdLastWriteMs &&
+                          (nowMs - _snapEnv.sdLastWriteMs < 650u));
+        if (justWrote) {
+            _canvas.fillRoundRect(139, 2, 26, 10, 2, rgb(52, 211, 153));
+            _canvas.setTextColor(rgb(8, 10, 15));
+            _canvas.setCursor(143, 3);
+            _canvas.print("SD*");
+        } else {
+            _canvas.setTextColor(rgb(52, 211, 153));
+            _canvas.setCursor(137, 3);
+            _canvas.print("SD OK");
+        }
     } else if (_snapMods.audioClickEnabled) {
         _canvas.setTextColor(rgb(251, 191, 36));
         _canvas.setCursor(145, 3);
@@ -1480,17 +1509,26 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
     else                                                     snprintf(gnssRight, sizeof(gnssRight), "RICERCA");
 
     const char* irRight = !_snapMods.extIrRxEnabled
-                              ? ((_snapMods.extTmosOnline || _snapMods.extTofOnline || _snapMods.extIrUnitOnline) ? "SPENTO" : "ASSENTE")
+                              ? ((_snapMods.extTmosOnline || _snapMods.extTofOnline || _snapMods.extIrUnitOnline) ? "SPENTO" : "DISATT.")
                               : (_snapMods.extTmosOnline   ? "TMOS OK" :
                                  _snapMods.extTofOnline    ? "ToF OK"  :
-                                 _snapMods.extIrUnitOnline ? "IR G1"   : "MANUALE");
+                                 _snapMods.extIrUnitOnline ? "U002 OK" : "U002 RX");
 
     const char* uvRight = !_snapMods.extUvEnabled
                               ? (_snapMods.extUvI2cOnline ? "SPENTO" : "ASSENTE")
                               : (_snapMods.uvModel == UvSensorModel::LTR390_I2C   ? "LTR390" :
                                  _snapMods.uvModel == UvSensorModel::VEML6075_I2C ? "VEML60" : "GUVA G1");
 
-    constexpr int TOTAL = 13;
+    char sdRight[14];
+    if (!_snapMods.sdCardOnline) {
+        snprintf(sdRight, sizeof(sdRight), "ASSENTE");
+    } else if (!_snapMods.sdLoggingEnabled) {
+        snprintf(sdRight, sizeof(sdRight), "PAUSA SD");
+    } else {
+        snprintf(sdRight, sizeof(sdRight), "SD #%04u", static_cast<unsigned>(_snapEnv.sdSessionId % 10000u));
+    }
+
+    constexpr int TOTAL = 14;
     Row rows[TOTAL] = {
         {"Slot Cap EXT",   "EXT 14P",  _snapMods.rearCap != RearCapMode::NONE, _snapMods.rearCapOnline || _snapMods.nfcOnline, capStatus},
         {"Wi-Fi 2.4 GHz",  "Core 0",   _snapMods.wifi24gEnabled,    true,                  wifiRight},
@@ -1501,10 +1539,11 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
         {"NFC 13.56 MHz",  "ST25 G6",  _snapMods.nfc13mEnabled,     _snapMods.nfcOnline,   nfcRight},
         {"GNSS Satelliti", "UART G15", _snapMods.gnssEnabled,       _snapMods.gnssOnline,  gnssRight},
         {"Radar 24 GHz",   "LD2410",   _snapMods.extMw24gEnabled,   _snapMods.extMw24gOnline, !_snapMods.extMw24gEnabled ? (_snapMods.extMw24gOnline ? "SPENTO" : "ASSENTE") : (_snapMods.extMw24gOnline ? "ATTIVO" : "ASCOLTO")},
-        {"Infrarosso RX",  "G1/I2C",   _snapMods.extIrRxEnabled,    _snapMods.extTmosOnline || _snapMods.extTofOnline || _snapMods.extIrUnitOnline, irRight},
-        {"Beacon IR TX",   "LED G44",  _snapMods.irBeaconTxEnabled, true,                  _snapMods.irBeaconTxEnabled ? "38k ON" : "SPENTO"},
+        {"Unit IR U002",   "G1/G2",    _snapMods.extIrRxEnabled,    _snapMods.extTmosOnline || _snapMods.extTofOnline || _snapMods.extIrUnitOnline, irRight},
+        {"Beacon IR TX",   "G44+G2",   _snapMods.irBeaconTxEnabled, true,                  _snapMods.irBeaconTxEnabled ? "38k ON" : "SPENTO"},
         {"Sensore UV",     "I2C/G1",   _snapMods.extUvEnabled,      _snapMods.extUvI2cOnline || _snapMods.extUvAnalogEnabled, uvRight},
-        {"Audio Sonar",    "ES8311",   _snapMods.audioClickEnabled, _snapMods.audioOnline, _snapMods.audioClickEnabled ? "ATTIVO" : "MUTO"}
+        {"Audio Sonar",    "ES8311",   _snapMods.audioClickEnabled, _snapMods.audioOnline, _snapMods.audioClickEnabled ? "ATTIVO" : "MUTO"},
+        {"Logger microSD", "SPI G12",  _snapMods.sdLoggingEnabled,  _snapMods.sdCardOnline, sdRight}
     };
 
     // 5 visible rows (y: 29..104) leaves clean space for contextual hardware info strip at y=109!
@@ -1552,10 +1591,10 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
     _canvas.fillRect(235, thumbY, 3, thumbH, rgb(96, 165, 250));
 
     // Contextual Hardware Info Strip for selected module
-    char modInfo[48] = {0};
+    char modInfo[56] = {0};
     switch (_moduleCursor) {
         case 0: snprintf(modInfo, sizeof(modInfo), "Slot post. 14P: U219 o U214 (A=Auto)"); break;
-        case 1: snprintf(modInfo, sizeof(modInfo), "Sniffer 802.11: AP, Client, ESP-NOW"); break;
+        case 1: snprintf(modInfo, sizeof(modInfo), "Sniffer+AP 2.4G con coesist. NimBLE"); break;
         case 2: snprintf(modInfo, sizeof(modInfo), "NimBLE continuo: BLE, AirTag, Beacon"); break;
         case 3: snprintf(modInfo, sizeof(modInfo), "ES8311 G46: Audio/Ultrasuoni (no Spk)"); break;
         case 4: snprintf(modInfo, sizeof(modInfo), "BMI270 3D gravita (Incl.%02dd, Z=Tara)", static_cast<int>(_snapEnv.tiltDeg)); break;
@@ -1567,13 +1606,23 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
             break;
         case 7: snprintf(modInfo, sizeof(modInfo), "ATGM336H UART1 G15/13 115200 NMEA L1"); break;
         case 8: snprintf(modInfo, sizeof(modInfo), "HLK-LD2410 Grove G1/2 (no con U214)"); break;
-        case 9: snprintf(modInfo, sizeof(modInfo), "Grove G1 38kHz, ToF 0x29, TMOS 0x5A"); break;
-        case 10: snprintf(modInfo, sizeof(modInfo), "LED IR 940nm interno G44: test 38kHz"); break;
+        case 9: snprintf(modInfo, sizeof(modInfo), "Unit IR U002: G1 RX 38k NEC/SIRC/RC5"); break;
+        case 10: snprintf(modInfo, sizeof(modInfo), "Test 38kHz 940nm su G44 + U002 G2"); break;
         case 11: snprintf(modInfo, sizeof(modInfo), "Ex_I2C/In_I2C 0x53, 0x10 o GUVA G1"); break;
         case 12: snprintf(modInfo, sizeof(modInfo), "Click Geiger ES8311 (sospende Mic)"); break;
+        case 13:
+            if (_snapMods.sdCardOnline) {
+                snprintf(modInfo, sizeof(modInfo), "SESS_%04u: %lu rec, %u sorg. (D=Salva)",
+                         static_cast<unsigned>(_snapEnv.sdSessionId % 10000u),
+                         static_cast<unsigned long>(_snapEnv.sdLoggedRows),
+                         static_cast<unsigned>(_snapEnv.sdUniqueSources));
+            } else {
+                snprintf(modInfo, sizeof(modInfo), "FAT32 SPI G12: salva CSV+TXT (D=Dump)");
+            }
+            break;
     }
     drawContextInfoStrip(modInfo, rgb(56, 189, 248));
-    drawBottomHint(";/. Voce INVIO Attiva A Ril. H Manuale");
+    drawBottomHint(";/. Voce INVIO Attiva D Dump H Manuale");
 }
 
 void MinimalUI::drawSourcesPage(uint32_t /*nowMs*/) {
@@ -1793,9 +1842,9 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
         _canvas.setCursor(170, 93);
         _canvas.print(dBuf);
 
-        // Lock Homing Strip
+        // Lock Homing & SD Dump Strip
         drawContextInfoStrip(
-            isLocked ? "HOMING ATTIVO su questa sorgente [L]" : "Premi L per fissare Homing/Sonar qui",
+            isLocked ? "HOMING ATTIVO [L]  |  D: Salva su SD" : "L: Homing/Sonar  |  D: Salva su SD",
             isLocked ? rgb(251, 191, 36) : col);
     }
     // --- SUB-PAGE 1: [2:POTENZA & TREND SPARKLINE] ---
@@ -2041,6 +2090,19 @@ void MinimalUI::drawHelpOverlay() {
 
 void MinimalUI::render(uint32_t nowMs) {
     refreshSnapshot();
+
+    bool dumpOk = false;
+    uint16_t sessId = 0, uniqCnt = 0;
+    if (_sensors.consumeSdDumpResult(dumpOk, sessId, uniqCnt)) {
+        if (dumpOk) {
+            char msg[34];
+            snprintf(msg, sizeof(msg), "Salvato SD #%04u (%u sorg.)",
+                     static_cast<unsigned>(sessId % 10000u), static_cast<unsigned>(uniqCnt));
+            showToast(msg, rgb(52, 211, 153), 1750);
+        } else {
+            showToast("Scheda microSD non rilevata", rgb(248, 113, 113), 1750);
+        }
+    }
 
     if (_helpOpen) {
         drawHelpOverlay();

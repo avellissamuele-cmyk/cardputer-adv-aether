@@ -42,8 +42,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.2.0"
+          TAG="v2.3.0"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
-            --title "AETHER // ADV v2.2.0 — Source Inspector, Target Lock Homing & 5-Chapter Manual (Cardputer-Adv SD .bin)" \
-            --notes "Copia **AETHER_ADV_SD.bin** nella root della scheda microSD (FAT32) e avvialo da **M5Launcher** sul Cardputer-Adv. Include Scheda Dedicata Sorgente a 3 pagine (INVIO), Target Lock/Homing (L), descrizioni contestuali in italiano e Manuale Operativo a 5 capitoli (H)."
+            --title "AETHER // ADV v2.3.0 — Fix Wi-Fi 2.4G, Unit IR U002 940nm & Logger microSD (Cardputer-Adv SD .bin)" \
+            --notes "Copia **AETHER_ADV_SD.bin** nella root della scheda microSD (FAT32) e avvialo da **M5Launcher** sul Cardputer-Adv. Include ripristino completo Wi-Fi 2.4 GHz (Sniffer + scansione AP rapida + coesistenza NimBLE), supporto nativo e decodifica protocolli per **M5Stack Unit IR SKU:U002 (940 nm)** e salvataggio automatico/istantaneo (`D`) su scheda microSD in `/AETHER_LOGS/`."
           gh release upload "$TAG" dist/AETHER_ADV_SD.bin dist/AETHER_ADV_Merged_0x0.bin --clobber
