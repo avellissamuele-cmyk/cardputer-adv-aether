@@ -64,13 +64,18 @@ void MinimalUI::begin() {
     _canvas.createSprite(240, 135);
     _canvas.setTextWrap(false);
     refreshSnapshot(true);
+    _waterfallDomain = _snapFilt.activeDomain;
     applyUserBrightness();
-    _lastInputMs  = millis();
-    _screenDimmed = false;
+    _lastInputMs     = millis();
+    _screenDimmed    = false;
+    _displaySleeping = false;
     syncKeyboardBaseline();
 }
 
 uint32_t MinimalUI::targetFrameIntervalMs() const {
+    if (_displaySleeping) {
+        return WATERFALL_SAMPLE_MS; // 8 Hz RAM-only waterfall tick while LCD is in SLPIN
+    }
     // Adaptive FPS: 10 FPS (100 ms) on static/paused/dimmed views saves SPI + CPU power;
     // 30 FPS (33 ms) during active live scanning & user interaction.
     if (_helpOpen || _screenDimmed || _snapMods.scanPaused) {
@@ -86,9 +91,64 @@ void MinimalUI::applyUserBrightness() {
 
 void MinimalUI::noteUserActivity(uint32_t nowMs) {
     _lastInputMs = nowMs;
-    if (_screenDimmed) {
+    if (_screenDimmed && !_snapMods.blackoutMode) {
         _screenDimmed = false;
         applyUserBrightness();
+    }
+}
+
+void MinimalUI::enterBlackoutMode(uint32_t nowMs) {
+    _sensors.setBlackoutMode(true);
+    invalidateSnapshot();
+    _displaySleeping       = false;
+    _blackoutSplashUntilMs = nowMs + 580u;
+    M5Cardputer.Display.setBrightness(48u);
+}
+
+void MinimalUI::exitBlackoutMode(uint32_t nowMs) {
+    _sensors.setBlackoutMode(false);
+    if (_displaySleeping) {
+        M5Cardputer.Display.wakeup();
+    }
+    _displaySleeping       = false;
+    _blackoutSplashUntilMs = 0;
+    _screenDimmed          = false;
+    _lastInputMs           = nowMs;
+    refreshSnapshot(true);
+    applyUserBrightness();
+
+    char msg[34];
+    if (_snapMods.sdCardOnline) {
+        snprintf(msg, sizeof(msg), "Pocket Log: %u sorg (%lu rec)",
+                 static_cast<unsigned>(_snapEnv.sdUniqueSources),
+                 static_cast<unsigned long>(_snapEnv.sdLoggedRows));
+    } else {
+        snprintf(msg, sizeof(msg), "Blackout OFF (%u sorg. attive)",
+                 static_cast<unsigned>(_snapCount));
+    }
+    showToast(msg, UiTheme::kEmerald, 1750);
+}
+
+void MinimalUI::clearWaterfallHistory() {
+    memset(_waterfall, 0, sizeof(_waterfall));
+    memset(_peakBins, 0, sizeof(_peakBins));
+    _waterfallHead   = 0;
+    _waterfallFilled = 0;
+}
+
+void MinimalUI::updateWaterfallHistory(uint32_t nowMs) {
+    if (_waterfallDomain != _snapFilt.activeDomain) {
+        clearWaterfallHistory();
+        _waterfallDomain = _snapFilt.activeDomain;
+    }
+    if (_snapMods.scanPaused) return;
+    if (_lastWaterfallMs != 0 && (nowMs - _lastWaterfallMs < WATERFALL_SAMPLE_MS)) return;
+
+    _lastWaterfallMs = nowMs;
+    _waterfallHead   = static_cast<uint8_t>((_waterfallHead + 1u) % WATERFALL_ROWS);
+    memcpy(_waterfall[_waterfallHead], _snapEnv.spectrumBins, 32);
+    if (_waterfallFilled < WATERFALL_ROWS) {
+        ++_waterfallFilled;
     }
 }
 
@@ -526,24 +586,8 @@ void MinimalUI::adjustBandItem(int dir) {
 void MinimalUI::handleKeyboard(uint32_t nowMs) {
     invalidateSnapshot();
 
-    // Auto-dim LCD after 45 seconds of inactivity to conserve battery
-    if (!_screenDimmed && _lastInputMs != 0 && (nowMs - _lastInputMs >= UiTheme::kAutoDimTimeoutMs)) {
-        _screenDimmed = true;
-        M5Cardputer.Display.setBrightness(UiTheme::kAutoDimBrightness);
-    }
-
-    if (M5Cardputer.BtnA.wasPressed()) {
-        noteUserActivity(nowMs);
-        if (_helpOpen) {
-            _helpOpen = false;
-        } else {
-            _sensors.cycleDomainFilter(+1);
-            refreshSnapshot(true);
-            char msg[28];
-            snprintf(msg, sizeof(msg), "Banda: %s", SpectrumNames::domainShort(_snapFilt.activeDomain));
-            showToast(msg, domainColor(_snapFilt.activeDomain));
-        }
-    }
+    const bool g0Pressed  = M5Cardputer.BtnA.wasPressed();
+    const bool inBlackout = _sensors.modules().blackoutMode;
 
     const auto& st    = M5Cardputer.Keyboard.keysState();
     uint16_t curSpec  = packSpecialKeys(st);
@@ -562,10 +606,6 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
     _prevSpecMask = curSpec;
     _prevWordLen  = curLen;
     memcpy(_prevWord, curWord, curLen);
-
-    if (curSpec != 0 || curLen > 0) {
-        noteUserActivity(nowMs);
-    }
 
     auto isNewChar = [&](char target) -> bool {
         bool inCur = false;
@@ -591,6 +631,45 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
         }
         return false;
     };
+
+    // 0) Pocket Lock during Blackout / Pocket Logger ('K'): ignore accidental keys; wake only on 'K' or 'G0'
+    if (inBlackout) {
+        _lastNavDir     = 0;
+        _navHoldStartMs = 0;
+        if (g0Pressed || charJust('k', 'K')) {
+            exitBlackoutMode(nowMs);
+        }
+        return;
+    }
+
+    // Auto-dim LCD after 45 seconds of inactivity to conserve battery
+    if (!_screenDimmed && _lastInputMs != 0 && (nowMs - _lastInputMs >= UiTheme::kAutoDimTimeoutMs)) {
+        _screenDimmed = true;
+        M5Cardputer.Display.setBrightness(UiTheme::kAutoDimBrightness);
+    }
+
+    if (g0Pressed) {
+        noteUserActivity(nowMs);
+        if (_helpOpen) {
+            _helpOpen = false;
+        } else {
+            _sensors.cycleDomainFilter(+1);
+            refreshSnapshot(true);
+            char msg[28];
+            snprintf(msg, sizeof(msg), "Banda: %s", SpectrumNames::domainShort(_snapFilt.activeDomain));
+            showToast(msg, domainColor(_snapFilt.activeDomain));
+        }
+    }
+
+    if (curSpec != 0 || curLen > 0) {
+        noteUserActivity(nowMs);
+    }
+
+    // Global Blackout / Pocket Logger activation ('K')
+    if (charJust('k', 'K')) {
+        enterBlackoutMode(nowMs);
+        return;
+    }
 
     uint8_t heldDir = 0;
     if ((curSpec & SK_UP)    || charHeld(';', ':')) heldDir = 1;
@@ -688,6 +767,19 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
     }
 
     // 4) Global Professional Shortcuts (work both in main tabs and inside Source Detail!)
+    if (charJust('t', 'T')) {
+        if (_page != UIPage::SPECTRUM_BAND || _detailOpen) {
+            _detailOpen = false;
+            _page       = UIPage::SPECTRUM_BAND;
+            showToast("2:SPETTRO Waterfall 2D (T=Zoom)", UiTheme::kCyan);
+        } else {
+            bool exp = _sensors.toggleWaterfallExpanded();
+            invalidateSnapshot();
+            showToast(exp ? "Waterfall 2D: ESTESO (48 righe)" : "Waterfall 2D: COMPATTO + Param.",
+                      UiTheme::kCyan);
+        }
+        return;
+    }
     if (charJust('l', 'L')) {
         toggleLockOnSelected();
         return;
@@ -801,9 +893,9 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
         _selectedUid = 0;
         _sensors.clearSources();
         invalidateSnapshot();
-        memset(_peakBins, 0, sizeof(_peakBins));
+        clearWaterfallHistory();
         _selectedSrcIdx = 0;
-        showToast("Lista live pulita (SD intatta)", UiTheme::kTextMuted);
+        showToast("Lista e Waterfall puliti (SD ok)", UiTheme::kTextMuted);
         return;
     }
 
@@ -837,31 +929,44 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
             }
         }
     } else if (_page == UIPage::SPECTRUM_BAND) {
-        constexpr int TOTAL_PARAMS = 8;
-        if (upTrig)    _bandCursor = (_bandCursor + TOTAL_PARAMS - 1) % TOTAL_PARAMS;
-        if (downTrig)  _bandCursor = (_bandCursor + 1) % TOTAL_PARAMS;
-        if (leftTrig)  adjustBandItem(-1);
-        if (rightTrig) adjustBandItem(+1);
-        if (enterTrig || spaceTrig) {
-            if (_bandCursor == 0) {
-                _sensors.cycleDomainFilter(+1);
+        refreshSnapshot();
+        if (_snapFilt.waterfallExpanded) {
+            if (leftTrig)  { _sensors.stepFrequency(-1); invalidateSnapshot(); }
+            if (rightTrig) { _sensors.stepFrequency(+1); invalidateSnapshot(); }
+            if (upTrig)    { _sensors.adjustSquelch(+1); invalidateSnapshot(); }
+            if (downTrig)  { _sensors.adjustSquelch(-1); invalidateSnapshot(); }
+            if (enterTrig || spaceTrig) {
+                _sensors.toggleWaterfallExpanded();
                 invalidateSnapshot();
-            } else if (_bandCursor == 1) {
-                _sensors.toggleAutoSquelch();
-                refreshSnapshot(true);
-                showToast(_snapFilt.autoSquelch ? "Squelch: AUTOMATICO" : "Squelch: MANUALE", UiTheme::kEmerald);
-            } else if (_bandCursor == 3) {
-                _sensors.cycleWifiMode();
-                refreshSnapshot(true);
-                showToast(SpectrumNames::wifiMode(_snapMods.wifiMode), UiTheme::kEmerald);
-            } else if (_bandCursor == 7) {
-                _sensors.cycleRadarRange();
-                invalidateSnapshot();
-            } else {
-                _sensors.toggleSubGhzSweep();
-                refreshSnapshot(true);
-                showToast(_snapFilt.subGhzSweepMode ? "Sub-GHz: SWEEP ATTIVO" : "Sub-GHz: FREQ FISSA",
-                          UiTheme::kCyan);
+                showToast("Waterfall 2D: COMPATTO + Param.", UiTheme::kCyan);
+            }
+        } else {
+            constexpr int TOTAL_PARAMS = 8;
+            if (upTrig)    _bandCursor = (_bandCursor + TOTAL_PARAMS - 1) % TOTAL_PARAMS;
+            if (downTrig)  _bandCursor = (_bandCursor + 1) % TOTAL_PARAMS;
+            if (leftTrig)  adjustBandItem(-1);
+            if (rightTrig) adjustBandItem(+1);
+            if (enterTrig || spaceTrig) {
+                if (_bandCursor == 0) {
+                    _sensors.cycleDomainFilter(+1);
+                    invalidateSnapshot();
+                } else if (_bandCursor == 1) {
+                    _sensors.toggleAutoSquelch();
+                    refreshSnapshot(true);
+                    showToast(_snapFilt.autoSquelch ? "Squelch: AUTOMATICO" : "Squelch: MANUALE", UiTheme::kEmerald);
+                } else if (_bandCursor == 3) {
+                    _sensors.cycleWifiMode();
+                    refreshSnapshot(true);
+                    showToast(SpectrumNames::wifiMode(_snapMods.wifiMode), UiTheme::kEmerald);
+                } else if (_bandCursor == 7) {
+                    _sensors.cycleRadarRange();
+                    invalidateSnapshot();
+                } else {
+                    _sensors.toggleSubGhzSweep();
+                    refreshSnapshot(true);
+                    showToast(_snapFilt.subGhzSweepMode ? "Sub-GHz: SWEEP ATTIVO" : "Sub-GHz: FREQ FISSA",
+                              UiTheme::kCyan);
+                }
             }
         }
     } else if (_page == UIPage::MODULE_MATRIX) {
@@ -943,11 +1048,17 @@ void MinimalUI::drawTopBar(uint32_t nowMs) {
     } else if (_snapMods.sdCardOnline && _snapMods.sdLoggingEnabled) {
         bool justWrote = (_snapEnv.sdLastWriteMs > 0 && nowMs >= _snapEnv.sdLastWriteMs &&
                           (nowMs - _snapEnv.sdLastWriteMs < 650u));
+        bool geoActive = (_snapMods.rearCap == RearCapMode::CAP_LORA1262_U214 &&
+                          _snapMods.gnssEnabled && (_snapEnv.gnssFix || _snapEnv.sdGeoPoints > 0));
         if (justWrote) {
-            _canvas.fillRoundRect(139, 2, 26, 10, 2, UiTheme::kEmerald);
+            _canvas.fillRoundRect(139, 2, 26, 10, 2, geoActive ? UiTheme::kSkyBlue : UiTheme::kEmerald);
             _canvas.setTextColor(UiTheme::kTextDarkOnPill);
-            _canvas.setCursor(143, 3);
-            _canvas.print("SD*");
+            _canvas.setCursor(140, 3);
+            _canvas.print(geoActive ? "GEO*" : " SD*");
+        } else if (geoActive) {
+            _canvas.setTextColor(UiTheme::kSkyLight);
+            _canvas.setCursor(137, 3);
+            _canvas.print("GEO+");
         } else {
             _canvas.setTextColor(UiTheme::kEmerald);
             _canvas.setCursor(137, 3);
@@ -1052,6 +1163,59 @@ void MinimalUI::drawToastOverlay(uint32_t nowMs) {
     _canvas.setTextColor(rgb565(245, 248, 252));
     _canvas.setCursor(boxX + (boxW - textW) / 2, boxY + 4);
     _canvas.print(_toastText);
+}
+
+void MinimalUI::drawBlackoutSplash() {
+    _canvas.fillSprite(rgb565(4, 6, 10));
+    _canvas.drawRoundRect(8, 12, 224, 111, 4, UiTheme::kCyan);
+    _canvas.fillRoundRect(16, 20, 208, 16, 2, rgb565(14, 24, 38));
+    _canvas.setTextColor(UiTheme::kCyan);
+    _canvas.setCursor(36, 24);
+    _canvas.print("BLACKOUT / POCKET LOGGER");
+
+    _canvas.setTextColor(UiTheme::kTextPrimary);
+    _canvas.setCursor(18, 46);
+    _canvas.print("LCD + Audio spenti | Tasti bloccati");
+
+    _canvas.setTextColor(UiTheme::kEmerald);
+    _canvas.setCursor(18, 62);
+    _canvas.print("Sniffer RF, GNSS e Log SD ATTIVI");
+
+    if (_snapMods.sdCardOnline) {
+        char sdLine[36];
+        snprintf(sdLine, sizeof(sdLine), "Sessione attiva: SESS_%04u", _snapEnv.sdSessionId);
+        _canvas.setTextColor(UiTheme::kTextMuted);
+        _canvas.setCursor(18, 78);
+        _canvas.print(sdLine);
+    }
+
+    _canvas.setTextColor(UiTheme::kGold);
+    _canvas.setCursor(24, 102);
+    _canvas.print("Premi [K] o [G0] per risvegliare");
+}
+
+void MinimalUI::drawWaterfallMatrix(int x, int y, int rowsToDraw) {
+    if (rowsToDraw <= 0) return;
+    _canvas.fillRect(x, y, 224, rowsToDraw, rgb565(8, 12, 22));
+
+    // Subtle vertical frequency graticules at quarter-band intervals
+    _canvas.drawFastVLine(x + 8 * 7 - 1,  y, rowsToDraw, rgb565(13, 20, 32));
+    _canvas.drawFastVLine(x + 16 * 7 - 1, y, rowsToDraw, rgb565(18, 28, 44));
+    _canvas.drawFastVLine(x + 24 * 7 - 1, y, rowsToDraw, rgb565(13, 20, 32));
+
+    int avail = min<int>(rowsToDraw, static_cast<int>(_waterfallFilled));
+    for (int r = 0; r < avail; ++r) {
+        int ringIdx = (static_cast<int>(_waterfallHead) - r + static_cast<int>(WATERFALL_ROWS))
+                      % static_cast<int>(WATERFALL_ROWS);
+        const uint8_t* slice = _waterfall[ringIdx];
+        int py = y + r;
+        for (int b = 0; b < 32; ++b) {
+            uint8_t val = slice[b];
+            if (val > 5u) {
+                _canvas.drawFastHLine(x + b * 7, py, 6, UiTheme::waterfallColor(val));
+            }
+        }
+    }
 }
 
 void MinimalUI::drawPolarLobeWidget(int cx, int cy, int radius,
@@ -1275,57 +1439,161 @@ void MinimalUI::drawSpatialPage(uint32_t nowMs) {
 
 void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
     uint16_t accent = domainColor(_snapFilt.activeDomain);
-
-    // Upper Spectrum Box (y: 28..60, height=33)
-    _canvas.fillRoundRect(4, 28, 232, 33, 3, UiTheme::kBgCard);
-    _canvas.drawRoundRect(4, 28, 232, 33, 3, UiTheme::kBorderCard);
-
-    _canvas.setTextColor(rgb565(130, 146, 166));
-    _canvas.setCursor(8, 30);
-    if (_snapMods.rearCapOnline &&
-        (_snapFilt.activeDomain == SignalDomain::SUB_GHZ || _snapFilt.activeDomain == SignalDomain::ALL)) {
-        char spHdr[26];
-        snprintf(spHdr, sizeof(spHdr), "SubG %.2fM NF%.0f", _snapFilt.subGhzFreqMHz, _snapEnv.noiseFloorDbm);
-        _canvas.print(spHdr);
-        _canvas.setTextColor(_snapFilt.subGhzSweepMode ? UiTheme::kEmerald : UiTheme::kGold);
-        _canvas.setCursor(192, 30);
-        _canvas.print(_snapFilt.subGhzSweepMode ? "SWEEP" : "FISSO");
-    } else if (_snapFilt.activeDomain == SignalDomain::ACOUSTIC) {
-        char acHdr[30];
-        snprintf(acHdr, sizeof(acHdr), "Audio %.1fkHz  %.0fdB",
-                 _snapEnv.acousticFreqHz * 0.001f, _snapEnv.acousticDb);
-        _canvas.print(acHdr);
-    } else {
-        char wfHdr[28];
-        snprintf(wfHdr, sizeof(wfHdr), "2.4G %up/s NF%.0fdB",
-                 _snapEnv.wifiPktPerSec, _snapEnv.noiseFloorDbm);
-        _canvas.print(wfHdr);
-        char sqHdr[10];
-        snprintf(sqHdr, sizeof(sqHdr), "Sq%d", _snapEnv.squelchDbm);
-        _canvas.setTextColor(UiTheme::kEmerald);
-        _canvas.setCursor(198, 30);
-        _canvas.print(sqHdr);
-    }
-
-    int sqAmp = constrain((static_cast<int>(_snapEnv.squelchDbm) + 104) * 100 / 64, 6, 92);
-    int sqY   = 59 - (sqAmp * 19) / 100;
-    for (int x = 10; x < 230; x += 6) {
-        _canvas.drawFastHLine(x, sqY, 3, rgb565(58, 82, 110));
-    }
+    const bool subGhzView = _snapMods.rearCapOnline &&
+                            (_snapFilt.activeDomain == SignalDomain::SUB_GHZ ||
+                             _snapFilt.activeDomain == SignalDomain::ALL);
 
     for (int i = 0; i < 32; ++i) {
         uint8_t val = _snapEnv.spectrumBins[i];
         if (val > _peakBins[i]) _peakBins[i] = val;
         else if (_peakBins[i] > 1) --_peakBins[i];
-
-        int bh = (val * 19) / 100;
-        int ph = (_peakBins[i] * 19) / 100;
-        int bx = 10 + i * 7;
-        if (bh > 0) _canvas.fillRect(bx, 59 - bh, 5, bh, accent);
-        if (ph > 0) _canvas.drawFastHLine(bx, 59 - ph, 5, UiTheme::kTextPlatinum);
     }
 
-    // Middle 8 Scrollable Parameters (2 cols x 3 visible rows, y: 63..107)
+    auto drawHeaderText = [&]() {
+        _canvas.setTextColor(rgb565(130, 146, 166));
+        _canvas.setCursor(8, 30);
+        if (subGhzView) {
+            char spHdr[28];
+            snprintf(spHdr, sizeof(spHdr), "SubG %.2fM NF%.0f", _snapFilt.subGhzFreqMHz, _snapEnv.noiseFloorDbm);
+            _canvas.print(spHdr);
+            _canvas.setTextColor(_snapFilt.subGhzSweepMode ? UiTheme::kEmerald : UiTheme::kGold);
+            _canvas.setCursor(192, 30);
+            _canvas.print(_snapFilt.subGhzSweepMode ? "SWEEP" : "FISSO");
+        } else if (_snapFilt.activeDomain == SignalDomain::ACOUSTIC) {
+            char acHdr[30];
+            snprintf(acHdr, sizeof(acHdr), "Audio %.1fkHz %.0fdB",
+                     _snapEnv.acousticFreqHz * 0.001f, _snapEnv.acousticDb);
+            _canvas.print(acHdr);
+            _canvas.setTextColor(UiTheme::kRose);
+            _canvas.setCursor(198, 30);
+            _canvas.print("WF2D");
+        } else {
+            char wfHdr[28];
+            snprintf(wfHdr, sizeof(wfHdr), "%s %up/s NF%.0fdB",
+                     SpectrumNames::domainShort(_snapFilt.activeDomain),
+                     _snapEnv.wifiPktPerSec, _snapEnv.noiseFloorDbm);
+            _canvas.print(wfHdr);
+            char sqHdr[10];
+            snprintf(sqHdr, sizeof(sqHdr), "Sq%d", _snapEnv.squelchDbm);
+            _canvas.setTextColor(UiTheme::kEmerald);
+            _canvas.setCursor(198, 30);
+            _canvas.print(sqHdr);
+        }
+    };
+
+    // --- MODE A: EXPANDED 48-ROW 2D WATERFALL ANALYZER ('T' toggle) ---
+    if (_snapFilt.waterfallExpanded) {
+        _canvas.fillRoundRect(4, 28, 232, 93, 3, UiTheme::kBgCard);
+        _canvas.drawRoundRect(4, 28, 232, 93, 3, UiTheme::kBorderCard);
+        drawHeaderText();
+
+        int sqAmp = constrain((static_cast<int>(_snapEnv.squelchDbm) + 104) * 100 / 64, 6, 92);
+        int sqY   = 54 - (sqAmp * 15) / 100;
+        for (int x = 8; x < 232; x += 6) {
+            _canvas.drawFastHLine(x, sqY, 3, rgb565(58, 82, 110));
+        }
+
+        for (int i = 0; i < 32; ++i) {
+            int bh = (_snapEnv.spectrumBins[i] * 15) / 100;
+            int ph = (_peakBins[i] * 15) / 100;
+            int bx = 8 + i * 7;
+            if (bh > 0) _canvas.fillRect(bx, 54 - bh, 6, bh, accent);
+            if (ph > 0) _canvas.drawFastHLine(bx, 54 - ph, 6, UiTheme::kTextPlatinum);
+        }
+
+        _canvas.drawFastHLine(6, 55, 228, rgb565(28, 42, 60));
+        drawWaterfallMatrix(8, 56, 48);
+        _canvas.drawFastHLine(8, 104, 224, rgb565(34, 50, 70));
+        _canvas.drawFastVLine(8,   104, 3, UiTheme::kTextMuted);
+        _canvas.drawFastVLine(119, 104, 3, accent);
+        _canvas.drawFastVLine(231, 104, 3, UiTheme::kTextMuted);
+
+        char leftAxis[14] = {0}, midAxis[18] = {0}, rightAxis[14] = {0};
+        if (subGhzView) {
+            if (_snapFilt.subGhzSweepMode) {
+                snprintf(leftAxis,  sizeof(leftAxis),  "%.1fM", _snapFilt.subGhzFreqMHz - 1.6f);
+                snprintf(midAxis,   sizeof(midAxis),   "%.2fMHz", _snapFilt.subGhzFreqMHz);
+                snprintf(rightAxis, sizeof(rightAxis), "%.1fM", _snapFilt.subGhzFreqMHz + 1.5f);
+            } else {
+                snprintf(leftAxis,  sizeof(leftAxis),  "FISSO");
+                snprintf(midAxis,   sizeof(midAxis),   "%.2fMHz", _snapFilt.subGhzFreqMHz);
+                snprintf(rightAxis, sizeof(rightAxis), "-6.0s");
+            }
+        } else if (_snapFilt.activeDomain == SignalDomain::ACOUSTIC) {
+            snprintf(leftAxis,  sizeof(leftAxis),  "0Hz");
+            snprintf(midAxis,   sizeof(midAxis),   "10.5kHz");
+            snprintf(rightAxis, sizeof(rightAxis), "21kHz");
+        } else if (_snapFilt.activeDomain == SignalDomain::INFRARED) {
+            snprintf(leftAxis,  sizeof(leftAxis),  "ToF");
+            snprintf(midAxis,   sizeof(midAxis),   "940nm 38k");
+            snprintf(rightAxis, sizeof(rightAxis), "9.5um");
+        } else if (_snapFilt.activeDomain == SignalDomain::NFC_HF) {
+            snprintf(leftAxis,  sizeof(leftAxis),  "HF");
+            snprintf(midAxis,   sizeof(midAxis),   "13.56MHz");
+            snprintf(rightAxis, sizeof(rightAxis), "-6.0s");
+        } else if (_snapFilt.activeDomain == SignalDomain::GNSS_L1) {
+            snprintf(leftAxis,  sizeof(leftAxis),  "L1");
+            snprintf(midAxis,   sizeof(midAxis),   "1575.42M");
+            snprintf(rightAxis, sizeof(rightAxis), "-6.0s");
+        } else if (_snapFilt.activeDomain == SignalDomain::MW_24G) {
+            snprintf(leftAxis,  sizeof(leftAxis),  "0.2m");
+            snprintf(midAxis,   sizeof(midAxis),   "24.1GHz");
+            snprintf(rightAxis, sizeof(rightAxis), "6.4m");
+        } else if (_snapFilt.activeDomain == SignalDomain::ULTRAVIOLET) {
+            snprintf(leftAxis,  sizeof(leftAxis),  "280nm");
+            snprintf(midAxis,   sizeof(midAxis),   "UVA/UVB");
+            snprintf(rightAxis, sizeof(rightAxis), "400nm");
+        } else {
+            snprintf(leftAxis, sizeof(leftAxis), "CH1");
+            if (_snapFilt.wifiChannelFilter > 0) {
+                snprintf(midAxis, sizeof(midAxis), "LOCK CH%u", _snapFilt.wifiChannelFilter);
+            } else {
+                snprintf(midAxis, sizeof(midAxis), "CH6 2437M");
+            }
+            snprintf(rightAxis, sizeof(rightAxis), "CH13");
+        }
+
+        _canvas.setTextColor(UiTheme::kTextDim);
+        _canvas.setCursor(8, 109);
+        _canvas.print(leftAxis);
+
+        _canvas.setTextColor(accent);
+        int mw = static_cast<int>(strlen(midAxis)) * 6;
+        _canvas.setCursor(120 - mw / 2, 109);
+        _canvas.print(midAxis);
+
+        _canvas.setTextColor(UiTheme::kTextDim);
+        int rw = static_cast<int>(strlen(rightAxis)) * 6;
+        _canvas.setCursor(231 - rw, 109);
+        _canvas.print(rightAxis);
+
+        drawBottomHint(",/ Freq  ;/. Sq  T:Param  K:Pocket");
+        return;
+    }
+
+    // --- MODE B: SPLIT SPECTRUM + 22-ROW 2D WATERFALL + PARAMETER GRID ---
+    _canvas.fillRoundRect(4, 28, 232, 47, 3, UiTheme::kBgCard);
+    _canvas.drawRoundRect(4, 28, 232, 47, 3, UiTheme::kBorderCard);
+    drawHeaderText();
+
+    int sqAmp = constrain((static_cast<int>(_snapEnv.squelchDbm) + 104) * 100 / 64, 6, 92);
+    int sqY   = 50 - (sqAmp * 11) / 100;
+    for (int x = 8; x < 232; x += 6) {
+        _canvas.drawFastHLine(x, sqY, 3, rgb565(58, 82, 110));
+    }
+
+    for (int i = 0; i < 32; ++i) {
+        int bh = (_snapEnv.spectrumBins[i] * 11) / 100;
+        int ph = (_peakBins[i] * 11) / 100;
+        int bx = 8 + i * 7;
+        if (bh > 0) _canvas.fillRect(bx, 50 - bh, 6, bh, accent);
+        if (ph > 0) _canvas.drawFastHLine(bx, 50 - ph, 6, UiTheme::kTextPlatinum);
+    }
+
+    _canvas.drawFastHLine(6, 51, 228, rgb565(26, 38, 54));
+    drawWaterfallMatrix(8, 52, 22);
+
+    // Middle 8 Scrollable Parameters (2 cols x 2 visible rows, y: 76..104)
     char v[8][12];
     snprintf(v[0], sizeof(v[0]), "%s", SpectrumNames::domainShort(_snapFilt.activeDomain));
     if (_snapFilt.autoSquelch) snprintf(v[1], sizeof(v[1]), "AUTO+%d", _snapFilt.squelchMarginDb);
@@ -1350,13 +1618,13 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
     const char* labels[8] = {"BANDA", "SQUELCH", "CAN.2.4", "MODO2.4", "PRESET", "SINT.RF", "PERDITA", "PORTATA"};
 
     int curRow   = _bandCursor / 2;
-    int startRow = (curRow >= 3) ? 1 : 0;
+    int startRow = (curRow <= 1) ? 0 : ((curRow == 2) ? 1 : 2);
 
-    for (int r = 0; r < 3; ++r) {
+    for (int r = 0; r < 2; ++r) {
         for (int c = 0; c < 2; ++c) {
             int idx = (startRow + r) * 2 + c;
             int x   = 4 + c * 116;
-            int y   = 63 + r * 15;
+            int y   = 76 + r * 15;
             bool sel    = (_bandCursor == idx);
             bool dimmed = ((idx == 4 || idx == 5) && !_snapMods.rearCapOnline);
 
@@ -1375,13 +1643,14 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
         }
     }
 
-    _canvas.drawFastVLine(236, 64, 42, UiTheme::kBorderSubtle);
-    _canvas.fillRect(235, startRow == 0 ? 64 : 78, 3, 28, UiTheme::kSkyBlue);
+    _canvas.drawFastVLine(236, 76, 28, UiTheme::kBorderSubtle);
+    int thumbY = 76 + (startRow * 7);
+    _canvas.fillRect(235, thumbY, 3, 14, UiTheme::kSkyBlue);
 
     // Self-Explanatory Contextual Description Strip (y: 109..120)
     char descBuf[48] = {0};
     switch (_bandCursor) {
-        case 0: snprintf(descBuf, sizeof(descBuf), "Filtra dominio o mostra TUTTE (B)"); break;
+        case 0: snprintf(descBuf, sizeof(descBuf), "Filtra dominio o TUTTE (B) | T:Zoom WF"); break;
         case 1:
             if (_snapFilt.autoSquelch) snprintf(descBuf, sizeof(descBuf), "Auto: NF(%d)+%ddB=%ddBm (INVIO=Man)",
                                                 static_cast<int>(roundf(_snapEnv.noiseFloorDbm)),
@@ -1405,7 +1674,7 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
         case 7: snprintf(descBuf, sizeof(descBuf), "Raggio max cerchi mappa Radar (R)"); break;
     }
     drawContextInfoStrip(descBuf, accent);
-    drawBottomHint(";/. Voce ,/ Regola INVIO Az. H Manuale");
+    drawBottomHint(";/. Voce ,/ Reg T:WfZoom K:Pocket");
 }
 
 void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
@@ -1436,6 +1705,7 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
     uint8_t sv = max(_snapEnv.gnssSats, _snapEnv.gnssInView);
     if (_snapMods.rearCap != RearCapMode::CAP_LORA1262_U214) snprintf(gnssRight, sizeof(gnssRight), "ASSENTE");
     else if (!_snapMods.gnssEnabled)                         snprintf(gnssRight, sizeof(gnssRight), "SPENTO");
+    else if (_snapEnv.gnssFix)                               snprintf(gnssRight, sizeof(gnssRight), "FIX %uSV", sv);
     else if (_snapMods.gnssOnline)                           snprintf(gnssRight, sizeof(gnssRight), "%u SAT", sv);
     else                                                     snprintf(gnssRight, sizeof(gnssRight), "RICERCA");
 
@@ -1555,7 +1825,13 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
             else                     snprintf(modInfo, sizeof(modInfo), "ST25R3916 13.56MHz su Cap U219");
             break;
         case ModuleId::GNSS_L1:
-            snprintf(modInfo, sizeof(modInfo), "ATGM336H UART1 G15/13 115200 NMEA L1");
+            if (_snapEnv.gnssFix) {
+                snprintf(modInfo, sizeof(modInfo), "FIX %.3f,%.3f Alt%.0fm Geo:%u",
+                         _snapEnv.gnssLat, _snapEnv.gnssLon, _snapEnv.gnssAltM,
+                         static_cast<unsigned>(_snapEnv.sdGeoPoints));
+            } else {
+                snprintf(modInfo, sizeof(modInfo), "U214 GNSS: Auto WiGLE+GeoJSON+KML");
+            }
             break;
         case ModuleId::RADAR_24G:
             snprintf(modInfo, sizeof(modInfo), "HLK-LD2410 Grove G1/2 (no con U214)");
@@ -1575,6 +1851,11 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
         case ModuleId::SD_LOGGER:
             if (_snapMods.sdCardError) {
                 snprintf(modInfo, sizeof(modInfo), "SD rimossa/piena! Reinserisci o premi A");
+            } else if (_snapMods.sdCardOnline && _snapEnv.sdGeoPoints > 0) {
+                snprintf(modInfo, sizeof(modInfo), "SESS_%04u: %lu rec, %u Geo/WiGLE/KML",
+                         static_cast<unsigned>(_snapEnv.sdSessionId % 10000u),
+                         static_cast<unsigned long>(_snapEnv.sdLoggedRows),
+                         static_cast<unsigned>(_snapEnv.sdGeoPoints));
             } else if (_snapMods.sdCardOnline) {
                 snprintf(modInfo, sizeof(modInfo), "SESS_%04u: %lu rec, %u sorg. (D=Salva)",
                          static_cast<unsigned>(_snapEnv.sdSessionId % 10000u),
@@ -1587,7 +1868,7 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
         default: break;
     }
     drawContextInfoStrip(modInfo, _snapMods.sdCardError && _moduleCursor == 13 ? UiTheme::kDanger : UiTheme::kCyan);
-    drawBottomHint(";/. Voce INVIO Attiva V LCD H Manuale");
+    drawBottomHint(";/. Voce INVIO Attiva K Pocket H Man");
 }
 
 void MinimalUI::drawSourcesPage(uint32_t /*nowMs*/) {
@@ -2046,6 +2327,7 @@ void MinimalUI::drawHelpOverlay() {
 
 void MinimalUI::render(uint32_t nowMs) {
     refreshSnapshot();
+    updateWaterfallHistory(nowMs);
 
     if (_sensors.consumeCriticalBatteryAlert()) {
         showToast("BATTERIA <=8%: Backup SD!", UiTheme::kDanger, 2600);
@@ -2060,17 +2342,37 @@ void MinimalUI::render(uint32_t nowMs) {
         }
     }
 
-    bool dumpOk = false;
+    bool dumpOk = false, geoExp = false;
     uint16_t sessId = 0, uniqCnt = 0;
-    if (_sensors.consumeSdDumpResult(dumpOk, sessId, uniqCnt)) {
+    if (_sensors.consumeSdDumpResult(dumpOk, sessId, uniqCnt, geoExp)) {
         if (dumpOk) {
             char msg[34];
-            snprintf(msg, sizeof(msg), "Salvato SD #%04u (%u sorg.)",
-                     static_cast<unsigned>(sessId % 10000u), static_cast<unsigned>(uniqCnt));
+            if (geoExp) {
+                snprintf(msg, sizeof(msg), "SD #%04u + WiGLE/Geo/KML!",
+                         static_cast<unsigned>(sessId % 10000u));
+            } else {
+                snprintf(msg, sizeof(msg), "Salvato SD #%04u (%u sorg.)",
+                         static_cast<unsigned>(sessId % 10000u), static_cast<unsigned>(uniqCnt));
+            }
             showToast(msg, UiTheme::kEmerald, 1750);
         } else {
             showToast("Errore o microSD assente/piena", UiTheme::kDanger, 1850);
         }
+    }
+
+    // Blackout / Pocket Logger ('K'): show brief confirmation card, then put ST7789V2 + G38 into sleep
+    if (_snapMods.blackoutMode) {
+        if (_displaySleeping) {
+            return; // Zero SPI display traffic while in pocket
+        }
+        if (nowMs < _blackoutSplashUntilMs) {
+            drawBlackoutSplash();
+            _canvas.pushSprite(0, 0);
+        } else {
+            M5Cardputer.Display.sleep();
+            _displaySleeping = true;
+        }
+        return;
     }
 
     if (_helpOpen) {

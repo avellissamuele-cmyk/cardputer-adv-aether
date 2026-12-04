@@ -40,7 +40,8 @@ public:
     void requestRearCap(RearCapMode mode);
     void requestZeroHeadingAndCalibrate();
     void requestSdDumpNow();
-    bool consumeSdDumpResult(bool& outSuccess, uint16_t& outSessionId, uint16_t& outUniqueCount);
+    bool consumeSdDumpResult(bool& outSuccess, uint16_t& outSessionId,
+                             uint16_t& outUniqueCount, bool& outGeoExported);
     bool consumeImuCalibResult(bool& outSuccess);
     bool consumeCriticalBatteryAlert();
     void clearSources();
@@ -63,7 +64,7 @@ public:
     void    syncActiveDomain();
     void    cycleDomainFilter(int dir = +1);
 
-    // Thread-safe filter, sort, brightness & module controls from Core 1 UI
+    // Thread-safe filter, waterfall, blackout, sort, brightness & module controls from Core 1 UI
     void           cycleWifiMode();
     void           toggleModule(ModuleId id);
     void           toggleModuleById(int moduleIdx);
@@ -78,7 +79,9 @@ public:
     void           cycleRadarRange();
     SourceSortMode cycleSortMode();
     uint8_t        cycleBrightness();
+    bool           toggleWaterfallExpanded();
     void           setScanPaused(bool paused);
+    void           setBlackoutMode(bool enabled);
     void           resetDomainToAll();
 
     // Direct accessors (for read-only boot summary or single-thread tests)
@@ -95,7 +98,8 @@ public:
     void pushRfCallbackEvent(uint32_t uid, SignalDomain dom, const char* label, bool hasRealName,
                              const char* addrStr, const char* protoStr,
                              uint8_t channel, float freqMHz, int8_t rssiDbm, int8_t refRssiAt1m,
-                             int8_t hwNoiseFloorDbm, uint16_t pktBytes, bool isHighRateCandidate);
+                             int8_t hwNoiseFloorDbm, uint16_t pktBytes, bool isHighRateCandidate,
+                             WigleAuthType wigleAuth = WigleAuthType::NONE);
 
     // Deterministic pulse injection hook for M5Stack Unit IR (SKU: U002) protocol decoder verification
     void injectIrPulseFrame(const uint16_t* durationsUs, size_t count);
@@ -117,20 +121,21 @@ private:
     };
 
     struct RfRingEvent {
-        uint32_t     uid;
-        SignalDomain domain;
-        char         label[22];
-        char         address[20];
-        char         proto[16];
-        bool         hasRealName;
-        bool         highRateCandidate;
-        uint8_t      channel;
-        float        freqMHz;
-        int8_t       rssiDbm;
-        int8_t       refRssiAt1m;
-        uint16_t     pktBytes;
-        uint16_t     pktCount;
-        uint32_t     timestampMs;
+        uint32_t      uid;
+        SignalDomain  domain;
+        WigleAuthType wigleAuth;
+        char          label[22];
+        char          address[20];
+        char          proto[16];
+        bool          hasRealName;
+        bool          highRateCandidate;
+        uint8_t       channel;
+        float         freqMHz;
+        int8_t        rssiDbm;
+        int8_t        refRssiAt1m;
+        uint16_t      pktBytes;
+        uint16_t      pktCount;
+        uint32_t      timestampMs;
     };
 
     struct PendingSdEvent {
@@ -333,5 +338,7 @@ private:
                              const char* bandText, float freqOrWave, bool isOpticalNm,
                              float strengthDbm, float rawMetric, float estDistanceM,
                              bool directionalLock, uint16_t pktBytes, uint16_t pktCount,
-                             bool highRateCand, uint32_t nowMs);
+                             bool highRateCand, uint32_t nowMs,
+                             WigleAuthType wigleAuth = WigleAuthType::NONE,
+                             uint8_t channel = 0);
 };

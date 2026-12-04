@@ -79,6 +79,7 @@ bool load(ModuleConfig& ioMods, FilterConfig& ioFilt) {
     ioFilt.pathLossExponent  = blob.pathLossExponent;
     ioFilt.radarMaxRangeM    = blob.radarMaxRangeM;
     ioFilt.sortMode          = static_cast<SourceSortMode>(blob.sortMode);
+    ioFilt.waterfallExpanded = (blob.waterfallExpanded != 0);
     return true;
 }
 
@@ -95,7 +96,7 @@ bool save(const ModuleConfig& mods, const FilterConfig& filt) {
     blob.sdLoggingEnabled  = mods.sdLoggingEnabled ? 1u : 0u;
     blob.brightnessIdx     = (mods.brightnessIdx <= 3u) ? mods.brightnessIdx : 2u;
     blob.sortMode          = static_cast<uint8_t>(filt.sortMode);
-    blob.reserved          = 0u;
+    blob.waterfallExpanded = filt.waterfallExpanded ? 1u : 0u;
     blob.pathLossExponent  = filt.pathLossExponent;
     blob.radarMaxRangeM    = filt.radarMaxRangeM;
     blob.crc32             = computeCrc32(reinterpret_cast<const uint8_t*>(&blob),

@@ -62,12 +62,12 @@ void loop() {
     g_ui.handleKeyboard(nowMs);
     g_sensors.updateCore1(nowMs);
 
-    // Adaptive ST7789V2 rendering: 30 FPS (33 ms) active, 10 FPS (100 ms) when paused/manual/dimmed
+    // Adaptive ST7789V2 rendering: 30 FPS active, 10 FPS paused/dimmed, 0 LCD SPI in Blackout ('K')
     uint32_t frameIntervalMs = g_ui.targetFrameIntervalMs();
     if (nowMs - g_lastFrameMs >= frameIntervalMs) {
         g_lastFrameMs = nowMs;
         g_ui.render(nowMs);
     }
 
-    delay(1);
+    delay(g_ui.isBlackoutSleeping() ? 12 : 1);
 }
