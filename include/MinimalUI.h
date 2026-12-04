@@ -6,43 +6,49 @@ enum class UIPage : uint8_t {
     SPATIAL_RADAR = 0, // 1: Polar Spatial Map + 16-Sector Lobe + Quick Inspector
     SPECTRUM_BAND = 1, // 2: Live 32-Bin Spectrum + Auto-Squelch & Self-Explanatory Tuning
     MODULE_MATRIX = 2, // 3: Auto-Detected Integrated/Cap/Grove Sensors + Contextual Info
-    SOURCE_LIST   = 3  // 4: Proximity-Sorted Active Signal Table
+    SOURCE_LIST   = 3  // 4: Dynamically Sorted Active Signal Table (Distance / Power / Recent)
 };
 
 class MinimalUI {
 public:
     explicit MinimalUI(SensorManager& sensors);
 
-    void begin();
-    void showBootSummary(uint32_t durationMs = 1350);
-    void handleKeyboard(uint32_t nowMs);
-    void render(uint32_t nowMs);
+    void     begin();
+    void     showBootSummary(uint32_t durationMs = 1350);
+    void     handleKeyboard(uint32_t nowMs);
+    void     render(uint32_t nowMs);
+    uint32_t targetFrameIntervalMs() const;
 
     // State query helpers (useful for testing & diagnostics)
-    bool    isHelpOpen() const          { return _helpOpen; }
-    bool    isSourceDetailOpen() const  { return _detailOpen; }
-    uint8_t sourceDetailTab() const     { return _detailTab; }
-    uint8_t helpChapter() const         { return _helpChapter; }
-    UIPage  activePage() const          { return _page; }
+    bool    isHelpOpen() const         { return _helpOpen; }
+    bool    isSourceDetailOpen() const { return _detailOpen; }
+    bool    isScreenDimmed() const     { return _screenDimmed; }
+    uint8_t sourceDetailTab() const    { return _detailTab; }
+    uint8_t helpChapter() const        { return _helpChapter; }
+    UIPage  activePage() const         { return _page; }
 
 private:
     SensorManager& _sensors;
     M5Canvas       _canvas;
 
-    // Thread-safe per-frame UI snapshot from SensorManager
+    // Thread-safe per-frame UI snapshot from SensorManager (deduplicated within a loop pass)
     ModuleConfig     _snapMods;
     FilterConfig     _snapFilt;
     EnvironmentState _snapEnv;
     SignalSource     _snapSources[SensorManager::MAX_SOURCES];
-    size_t           _snapCount = 0;
+    size_t           _snapCount         = 0;
+    bool             _snapshotValid     = false;
+    bool             _snapshotListOrder = false;
 
-    // Navigation, Source Inspector & Multi-Chapter Manual state
+    // Navigation, Source Inspector, Auto-Dimming & Multi-Chapter Manual state
     UIPage   _page           = UIPage::SPATIAL_RADAR;
     bool     _detailOpen     = false; // Full-screen Dedicated Source Card (opened with ENTER)
     uint8_t  _detailTab      = 0;     // 0=IDENTITA & RF, 1=POTENZA & TREND, 2=SPAZIO & LOBO
     bool     _helpOpen       = false; // Multi-chapter Operational Manual (opened with H / ?)
     uint8_t  _helpChapter    = 0;     // 0..4 (COMANDI, ISPETTORE, RF & FILTRI, MODULI, GLOSSARIO)
     int      _helpScroll     = 0;
+    bool     _screenDimmed   = false;
+    uint32_t _lastInputMs    = 0;
 
     int      _selectedSrcIdx = 0;
     uint32_t _selectedUid    = 0;     // Keeps selection anchored to the same emitter across re-sorts
@@ -63,18 +69,18 @@ private:
     uint16_t _toastColor     = 0;
     uint32_t _toastUntilMs   = 0;
 
-    void refreshSnapshot();
+    void refreshSnapshot(bool forceRefresh = false);
+    void invalidateSnapshot() { _snapshotValid = false; }
+    void applyUserBrightness();
+    void noteUserActivity(uint32_t nowMs);
     void syncSelectedSource();
     void moveSourceSelection(int delta);
     void toggleLockOnSelected();
     void syncKeyboardBaseline();
     void showToast(const char* msg, uint16_t accentCol, uint32_t durationMs = 1250);
 
-    // Color & label helpers (RGB565, strictly 7-bit ASCII)
-    uint16_t    domainColor(SignalDomain d) const;
-    const char* domainShortName(SignalDomain d) const;
-    const char* envProfileName(EnvironmentProfile p) const;
-    const char* wifiModeName(Wifi24gMode mode) const;
+    // Color helper (compile-time RGB565 palette)
+    uint16_t domainColor(SignalDomain d) const;
 
     // Sub-renderers (240 x 135)
     void drawTopBar(uint32_t nowMs);
@@ -95,6 +101,6 @@ private:
     void formatRelativeBearing(float relDeg, char* out, size_t len) const;
     void formatDuration(uint32_t ms, char* out, size_t len) const;
     void formatByteRate(uint32_t bytesPerSec, char* out, size_t len) const;
-    void handleModuleToggle(int idx);
+    void handleModuleToggle(ModuleId id);
     void adjustBandItem(int dir);
 };

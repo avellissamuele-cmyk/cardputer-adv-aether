@@ -1,11 +1,11 @@
 #include "MinimalUI.h"
+#include "ManualContent.h"
+#include "UiTheme.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-static inline uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
-    return M5Cardputer.Display.color565(r, g, b);
-}
+using UiTheme::rgb565;
 
 namespace {
 
@@ -49,137 +49,6 @@ uint16_t packSpecialKeys(const Keyboard_Class::KeysState& st) {
     return m;
 }
 
-struct ManualRow {
-    const char* tag;  // Max 10 chars
-    const char* text; // Max 27 chars (fits x=72..234 cleanly)
-    uint8_t     tone; // 0=cyan, 1=emerald, 2=amber, 3=violet, 4=mint, 5=rose, 6=header
-};
-
-// Chapter 1: COMANDI (Global & Contextual Shortcuts)
-const ManualRow kChapComandi[] = {
-    {"GLOBALI",    "Tasti validi ovunque:",    6},
-    {"TAB",        "Scorre le 4 viste princ.", 0},
-    {"1 2 3 4",    "Salta a Radar/Spet/Mod/Li",0},
-    {"H oppure ?", "Apre/chiude il manuale",   0},
-    {"D",          "Salva report subito su SD",1},
-    {"B / G0",     "Cicla solo bande attive",  1},
-    {"` (ESC)",    "Chiude scheda o TUTTE",    1},
-    {"L",          "Target Lock Homing ON/OFF",2},
-    {"Q",          "Squelch Auto(NF+dB)/Man.", 1},
-    {"W",          "Wi-Fi: Sniff+AP/Sniff/AP", 1},
-    {"P",          "Preset 315/433/868/915M",  1},
-    {"R",          "Portata Radar 2/5/15/50m", 3},
-    {"S",          "Pausa / Riprendi scans.",  3},
-    {"Z",          "Bussola 0d + Tara IMU 3D", 3},
-    {"M",          "Audio Geiger/Sonar ON/OFF",3},
-    {"A",          "Rileva HW/U002/SD + NFC",  4},
-    {"C",          "Pulisci lista e picchi",   4},
-    {"CONTESTO",   "Navigazione nelle viste:", 6},
-    {";  e  .",    "Scorre su/giu (anche ten)",2},
-    {",  e  /",    "Regola valore / sottopag.",2},
-    {"INVIO",      "Apre Scheda Sorgente(1/4)",2}
-};
-
-// Chapter 2: ISPETTORE (Dedicated Source Card, Trend, Lobe & Homing)
-const ManualRow kChapIspettore[] = {
-    {"APERTURA",   "Da 1:RADAR o 4:LISTA:",    6},
-    {";/. INVIO",  "Apre Scheda Sorgente",     0},
-    {",  e  /",    "Cambia 3 sottopagine",     0},
-    {";  e  .",    "Cambia sorgente live",     0},
-    {"ESC / BKSP", "Torna a Radar o Lista",    0},
-    {"1:IDENTITA", "Nome, MAC/Codice IR, Prot",6},
-    {"Pkt & Rate", "Totale pacchetti e KB/s",  1},
-    {"2:POTENZA",  "RSSI, Picco, Min e SNR",   6},
-    {"Sparkline",  "24 barre: AVVIC./ALLONT.", 1},
-    {"3:SPAZIO",   "Distanza, Azimut, Lobo 16",6},
-    {"Lobo 22.5d", "Ruota 360d: media lineare",2},
-    {"Lobo %",     "Stima anti-multipath",     2},
-    {"Bussola 3D", "BMI270 compensato grav.:", 3},
-    {"Inclinaz.",  "Preciso anche a 45-90 deg",3},
-    {"LOCK [L]",   "Fissa Radar/Sonar su 1 ID",5},
-    {"DUMP [D]",   "Esporta catalogo su SD",   4}
-};
-
-// Chapter 3: RF & FILTRI (Wi-Fi Sniffer, Squelch, Sub-GHz & Path-Loss)
-const ManualRow kChapFiltri[] = {
-    {"MODI WI-FI", "Motore 2.4 GHz + Coex BLE",6},
-    {"SNIFF+AP",   "Sniffer + scan AP al boot",1},
-    {"SNIFFER",    "100% passivo zero-TX",     1},
-    {"SOLO AP",    "Scansione classica router",1},
-    {"HOP 1-13",   "Salto rapido 65ms canali", 0},
-    {"LOCK CH",    "Fissa 1 canale: RSSI 40Hz",0},
-    {"SQUELCH",    "Filtro soglia rumore RF:", 6},
-    {"NF (dBm)",   "Rumore fondo HW filtrato", 4},
-    {"AUTO +dB",   "Soglia = NF + margine (Q)",1},
-    {"Manuale",    "Taglio fisso -105..-45dBm",2},
-    {"SUB-GHZ",    "Analisi 300-928 MHz:",     6},
-    {"SWEEP",      "32 micro-canali +/-1.6MHz",0},
-    {"FISSO",      "Ascolto fisso centrobanda",2},
-    {"DISTANZA",   "Modello Log-Distance (n):",6},
-    {"n = 2.0",    "Aria libera / esterno",    3},
-    {"n = 2.7",    "Interno casa/ufficio std.",3},
-    {"n = 3.3+",   "Muri spessi / ostacoli",   3}
-};
-
-// Chapter 4: MODULI & CAP (Official Hardware, Unit IR U002 & microSD)
-const ManualRow kChapModuli[] = {
-    {"MICROSD",    "SPI condiviso G12 FAT32:", 6},
-    {"/AETHER..",  "Cartella /AETHER_LOGS/",   4},
-    {"TIMELINE",   "CSV auto 12s + nuovi ev.", 1},
-    {"SUMMARY",    "Report TXT+CSV leggibile", 1},
-    {"Tasto D",    "Salva istantaneo su SD",   0},
-    {"UNIT U002",  "M5 Unit IR 940nm Grove:",  6},
-    {"G1 Bianco",  "RX 38kHz NEC/SIRC/RC5/Sam",2},
-    {"G2 Giallo",  "TX LED 940nm + G44 int.",  2},
-    {"CAP EXT14P", "Slot posteriore SPI/UART:",6},
-    {"Cap U219",   "CC1101(G5) + NFC ST25(G6)",0},
-    {"Cap U214",   "SX1262 LoRa + GNSS G15/13",1},
-    {"AUDIO I2S",  "Condivisione ES8311:",     6},
-    {"Mic vs Spk", "Sonar(M) sospende Mic",    5},
-    {"ALTRI EXT",  "Grove G2/G1 o PORT.A:",    6},
-    {"LD2410 24G", "Radar UART1 256k(no U214)",2},
-    {"ToF / TMOS", "VL53 0x29, STHS 0x5A I2C", 2},
-    {"Sensori UV", "LTR390 0x53, 0x10, GUVA",  3}
-};
-
-// Chapter 5: GLOSSARIO (Source Labels, IR Codes, SD & Domain Colors)
-const ManualRow kChapGlossario[] = {
-    {"SIGLE RF",   "Etichette sorgenti 2.4G:", 6},
-    {"SMARTPH",    "Telefono in Probe Request",1},
-    {"MOB STA",    "Mobile attivo (MAC rand.)",1},
-    {"IOT/STA",    "Client Wi-Fi / nodo IoT",  1},
-    {"HIDDEN",     "Access Point SSID occulto",2},
-    {"VIDEO",      "Stream Wi-Fi >26 KB/s",    5},
-    {"ESP-NOW",    "Link diretto Espressif",   0},
-    {"DRONE",      "OUI DJI / Parrot / OpenID",2},
-    {"AIRTAG",     "Tracker Apple FindMy BLE", 0},
-    {"IR & SD",    "Infrarosso U002 & Log SD:",6},
-    {"NEC/SIRC",   "Cod. hex telecomando U002",2},
-    {"RC5 / SAM",  "Philips RC5 / Samsung IR", 2},
-    {"SCADUTA",    "Sorgente salvata in SESS", 4},
-    {"ULTRASUONI", "Portante MEMS 15.5-21kHz", 5},
-    {"COLORI",     "Legenda 8 domini spettro:",6},
-    {"Verde/Cian", "2.4G Smeraldo | SUBG Cian",1},
-    {"Menta/Blu",  "NFC Menta | GNSS Azzurro", 4},
-    {"Lime/Ambra", "24G Lime | IR Ambra",      2},
-    {"Viola/Rosa", "UV Viola | ACUST Rosa",    3}
-};
-
-struct ManualChapter {
-    const char*      tabTitle;
-    const char*      fullTitle;
-    const ManualRow* rows;
-    int              count;
-};
-
-constexpr ManualChapter kManualChapters[5] = {
-    {"COMANDI", "1/5 COMANDI",      kChapComandi,   static_cast<int>(sizeof(kChapComandi)   / sizeof(kChapComandi[0]))},
-    {"SCHEDA",  "2/5 ISPETTORE",    kChapIspettore, static_cast<int>(sizeof(kChapIspettore) / sizeof(kChapIspettore[0]))},
-    {"FILTRI",  "3/5 RF & FILTRI",  kChapFiltri,    static_cast<int>(sizeof(kChapFiltri)    / sizeof(kChapFiltri[0]))},
-    {"MODULI",  "4/5 MODULI & CAP", kChapModuli,    static_cast<int>(sizeof(kChapModuli)    / sizeof(kChapModuli[0]))},
-    {"GLOSS.",  "5/5 GLOSSARIO",    kChapGlossario, static_cast<int>(sizeof(kChapGlossario) / sizeof(kChapGlossario[0]))}
-};
-
 } // namespace
 
 // ============================================================================
@@ -191,16 +60,46 @@ MinimalUI::MinimalUI(SensorManager& sensors)
 
 void MinimalUI::begin() {
     M5Cardputer.Display.setRotation(1); // 240 x 135 landscape
-    M5Cardputer.Display.setBrightness(195);
     _canvas.setColorDepth(16);
     _canvas.createSprite(240, 135);
     _canvas.setTextWrap(false);
-    refreshSnapshot();
+    refreshSnapshot(true);
+    applyUserBrightness();
+    _lastInputMs  = millis();
+    _screenDimmed = false;
     syncKeyboardBaseline();
 }
 
-void MinimalUI::refreshSnapshot() {
-    _sensors.getUiSnapshot(_snapMods, _snapFilt, _snapEnv, _snapSources, _snapCount);
+uint32_t MinimalUI::targetFrameIntervalMs() const {
+    // Adaptive FPS: 10 FPS (100 ms) on static/paused/dimmed views saves SPI + CPU power;
+    // 30 FPS (33 ms) during active live scanning & user interaction.
+    if (_helpOpen || _screenDimmed || _snapMods.scanPaused) {
+        return 100u;
+    }
+    return 33u;
+}
+
+void MinimalUI::applyUserBrightness() {
+    uint8_t idx = (_snapMods.brightnessIdx <= 3u) ? _snapMods.brightnessIdx : 2u;
+    M5Cardputer.Display.setBrightness(UiTheme::kBrightnessLevels[idx]);
+}
+
+void MinimalUI::noteUserActivity(uint32_t nowMs) {
+    _lastInputMs = nowMs;
+    if (_screenDimmed) {
+        _screenDimmed = false;
+        applyUserBrightness();
+    }
+}
+
+void MinimalUI::refreshSnapshot(bool forceRefresh) {
+    bool wantListSort = (_page == UIPage::SOURCE_LIST);
+    if (!forceRefresh && _snapshotValid && _snapshotListOrder == wantListSort) {
+        return;
+    }
+    _sensors.getUiSnapshot(_snapMods, _snapFilt, _snapEnv, _snapSources, _snapCount, wantListSort);
+    _snapshotValid     = true;
+    _snapshotListOrder = wantListSort;
     syncSelectedSource();
 }
 
@@ -243,23 +142,25 @@ void MinimalUI::toggleLockOnSelected() {
     if (_snapCount == 0) {
         if (_snapFilt.lockedSourceUid != 0) {
             _sensors.clearTargetLock();
-            showToast("Target Lock rimosso", rgb(148, 163, 184));
+            invalidateSnapshot();
+            showToast("Target Lock rimosso", UiTheme::kTextMuted);
         } else {
-            showToast("Nessuna sorgente da bloccare", rgb(248, 113, 113));
+            showToast("Nessuna sorgente da bloccare", UiTheme::kDanger);
         }
         return;
     }
     const SignalSource& sel = _snapSources[_selectedSrcIdx];
     bool locked = _sensors.toggleTargetLock(sel.uid);
+    invalidateSnapshot();
     if (locked) {
         char msg[32];
         char shortLbl[15];
         strncpy(shortLbl, sel.label, 14);
         shortLbl[14] = '\0';
         snprintf(msg, sizeof(msg), "LOCK: %s", shortLbl);
-        showToast(msg, rgb(251, 191, 36), 1500);
+        showToast(msg, UiTheme::kGold, 1500);
     } else {
-        showToast("Target Lock disattivato", rgb(148, 163, 184));
+        showToast("Target Lock disattivato", UiTheme::kTextMuted);
     }
 }
 
@@ -284,50 +185,15 @@ void MinimalUI::showToast(const char* msg, uint16_t accentCol, uint32_t duration
 
 uint16_t MinimalUI::domainColor(SignalDomain d) const {
     switch (d) {
-        case SignalDomain::SUB_GHZ:     return rgb(56, 189, 248);  // Cyan
-        case SignalDomain::NFC_HF:      return rgb(45, 212, 191);  // Mint
-        case SignalDomain::GNSS_L1:     return rgb(96, 165, 250);  // Sky Blue
-        case SignalDomain::MW_2G4:      return rgb(52, 211, 153);  // Emerald
-        case SignalDomain::MW_24G:      return rgb(163, 230, 53);  // Lime
-        case SignalDomain::INFRARED:    return rgb(251, 146, 60);  // Amber
-        case SignalDomain::ULTRAVIOLET: return rgb(192, 132, 252); // Violet
-        case SignalDomain::ACOUSTIC:    return rgb(244, 114, 182); // Rose
-        default:                        return rgb(226, 232, 240); // Platinum
-    }
-}
-
-const char* MinimalUI::domainShortName(SignalDomain d) const {
-    switch (d) {
-        case SignalDomain::ALL:         return "TUTTE";
-        case SignalDomain::NFC_HF:      return "NFC";
-        case SignalDomain::SUB_GHZ:     return "SUBG";
-        case SignalDomain::GNSS_L1:     return "GNSS";
-        case SignalDomain::MW_2G4:      return "2.4G";
-        case SignalDomain::MW_24G:      return "24G";
-        case SignalDomain::INFRARED:    return "IR";
-        case SignalDomain::ULTRAVIOLET: return "UV";
-        case SignalDomain::ACOUSTIC:    return "ACUST";
-        default:                        return "TUTTE";
-    }
-}
-
-const char* MinimalUI::envProfileName(EnvironmentProfile p) const {
-    switch (p) {
-        case EnvironmentProfile::QUIET_CHAMBER: return "QUIETO";
-        case EnvironmentProfile::INDOOR_HOME:   return "INTERNO";
-        case EnvironmentProfile::DENSE_OFFICE:  return "DENSO";
-        case EnvironmentProfile::INDUSTRIAL_RF: return "ALTA-RF";
-        case EnvironmentProfile::OUTDOOR_SOLAR: return "ESTERNO";
-        default:                                return "ATTIVO";
-    }
-}
-
-const char* MinimalUI::wifiModeName(Wifi24gMode mode) const {
-    switch (mode) {
-        case Wifi24gMode::HYBRID:      return "SNIFF+AP";
-        case Wifi24gMode::PROMISCUOUS: return "SNIFFER";
-        case Wifi24gMode::AP_ONLY:     return "SOLO AP";
-        default:                       return "SNIFF+AP";
+        case SignalDomain::SUB_GHZ:     return UiTheme::kCyan;
+        case SignalDomain::NFC_HF:      return UiTheme::kMint;
+        case SignalDomain::GNSS_L1:     return UiTheme::kSkyBlue;
+        case SignalDomain::MW_2G4:      return UiTheme::kEmerald;
+        case SignalDomain::MW_24G:      return UiTheme::kLime;
+        case SignalDomain::INFRARED:    return UiTheme::kAmber;
+        case SignalDomain::ULTRAVIOLET: return UiTheme::kViolet;
+        case SignalDomain::ACOUSTIC:    return UiTheme::kRose;
+        default:                        return UiTheme::kTextPlatinum;
     }
 }
 
@@ -386,7 +252,7 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
         M5Cardputer.update();
         _sensors.unlockInI2C();
         _sensors.updateCore1(now);
-        refreshSnapshot();
+        refreshSnapshot(true);
 
         if (M5Cardputer.Keyboard.isPressed() > 0 || M5Cardputer.BtnA.wasPressed()) {
             const auto& st = M5Cardputer.Keyboard.keysState();
@@ -396,36 +262,38 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
             break;
         }
 
-        _canvas.fillSprite(rgb(8, 10, 15));
+        _canvas.fillSprite(UiTheme::kBgCanvas);
 
-        _canvas.fillRect(0, 0, 240, 16, rgb(12, 18, 28));
-        _canvas.drawFastHLine(0, 16, 240, rgb(36, 52, 74));
-        _canvas.setTextColor(rgb(56, 189, 248));
+        _canvas.fillRect(0, 0, 240, 16, rgb565(12, 18, 28));
+        _canvas.drawFastHLine(0, 16, 240, UiTheme::kBorderSplash);
+        _canvas.setTextColor(UiTheme::kCyan);
         _canvas.setCursor(6, 4);
         _canvas.print("AETHER // ADV v2.3");
-        _canvas.setTextColor(_snapMods.sdCardOnline ? rgb(52, 211, 153) : rgb(148, 163, 184));
+        _canvas.setTextColor(_snapMods.sdCardOnline ? UiTheme::kEmerald : UiTheme::kTextMuted);
         _canvas.setCursor(132, 4);
         if (_snapMods.sdCardOnline) {
             char sdBoot[20];
             snprintf(sdBoot, sizeof(sdBoot), "SD SESS_%04u", _snapEnv.sdSessionId);
             _canvas.print(sdBoot);
         } else {
-            _canvas.print("AUTO-POST C0+C1");
+            char hwCnt[20];
+            snprintf(hwCnt, sizeof(hwCnt), "%u MODULI ATTIVI", _sensors.countDetectedModules());
+            _canvas.print(hwCnt);
         }
 
-        _canvas.fillCircle(9, 26, 2, rgb(52, 211, 153));
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.fillCircle(9, 26, 2, UiTheme::kEmerald);
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(16, 22);
         _canvas.print("2.4G RF:");
-        _canvas.setTextColor(rgb(52, 211, 153));
+        _canvas.setTextColor(UiTheme::kEmerald);
         _canvas.setCursor(78, 22);
         _canvas.print("Sniffer 802.11 + NimBLE");
 
-        _canvas.fillCircle(9, 39, 2, _snapMods.imuOnline ? rgb(52, 211, 153) : rgb(100, 116, 139));
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.fillCircle(9, 39, 2, _snapMods.imuOnline ? UiTheme::kEmerald : rgb565(100, 116, 139));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(16, 35);
         _canvas.print("Sensori:");
-        _canvas.setTextColor(rgb(52, 211, 153));
+        _canvas.setTextColor(UiTheme::kEmerald);
         _canvas.setCursor(78, 35);
         if (_snapMods.imuOnline && _snapMods.micOnline) {
             _canvas.print("IMU 3D Bias + Mic MEMS");
@@ -437,11 +305,11 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
 
         bool hasCap = (_snapMods.rearCap != RearCapMode::NONE) &&
                       (_snapMods.rearCapOnline || _snapMods.nfcOnline || _snapMods.gnssOnline);
-        _canvas.fillCircle(9, 52, 2, hasCap ? rgb(56, 189, 248) : rgb(100, 116, 139));
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.fillCircle(9, 52, 2, hasCap ? UiTheme::kCyan : rgb565(100, 116, 139));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(16, 48);
         _canvas.print("Slot EXT:");
-        _canvas.setTextColor(hasCap ? rgb(56, 189, 248) : rgb(130, 144, 164));
+        _canvas.setTextColor(hasCap ? UiTheme::kCyan : rgb565(130, 144, 164));
         _canvas.setCursor(78, 48);
         if (_snapMods.rearCap == RearCapMode::CAP_CC1101_U219) {
             if (_snapMods.nfcOnline) {
@@ -459,8 +327,8 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
 
         bool hasExt = _snapMods.extMw24gOnline || _snapMods.extIrUnitOnline ||
                       _snapMods.extTmosOnline  || _snapMods.extTofOnline    || _snapMods.extUvI2cOnline;
-        _canvas.fillCircle(9, 65, 2, (hasExt || _snapMods.extIrRxEnabled) ? rgb(251, 191, 36) : rgb(100, 116, 139));
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.fillCircle(9, 65, 2, (hasExt || _snapMods.extIrRxEnabled) ? UiTheme::kGold : rgb565(100, 116, 139));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(16, 61);
         _canvas.print("Esterni:");
         char extBuf[28] = {0};
@@ -479,12 +347,12 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
             if (_snapMods.extIrUnitOnline) appendTag("U002-IR");
             if (_snapMods.extUvI2cOnline)  appendTag(_snapMods.uvModel == UvSensorModel::LTR390_I2C ? "LTR390" : "VEML");
         }
-        _canvas.setTextColor((hasExt || _snapMods.extIrRxEnabled) ? rgb(251, 191, 36) : rgb(130, 144, 164));
+        _canvas.setTextColor((hasExt || _snapMods.extIrRxEnabled) ? UiTheme::kGold : rgb565(130, 144, 164));
         _canvas.setCursor(78, 61);
         _canvas.print(extBuf);
 
-        _canvas.drawFastHLine(6, 75, 228, rgb(24, 34, 48));
-        _canvas.setTextColor(rgb(148, 163, 184));
+        _canvas.drawFastHLine(6, 75, 228, UiTheme::kBorderSubtle);
+        _canvas.setTextColor(UiTheme::kTextMuted);
         _canvas.setCursor(6, 81);
         _canvas.print("Attive:");
 
@@ -492,11 +360,11 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
         for (uint8_t d = 1; d < static_cast<uint8_t>(SignalDomain::COUNT); ++d) {
             SignalDomain dom = static_cast<SignalDomain>(d);
             if (!_sensors.isDomainScannable(dom)) continue;
-            const char* nm = domainShortName(dom);
+            const char* nm = SpectrumNames::domainShort(dom);
             int w = static_cast<int>(strlen(nm)) * 6 + 6;
             if (px + w > 236) break;
             _canvas.fillRoundRect(px, 79, w, 11, 2, domainColor(dom));
-            _canvas.setTextColor(rgb(8, 10, 15));
+            _canvas.setTextColor(UiTheme::kTextDarkOnPill);
             _canvas.setCursor(px + 3, 81);
             _canvas.print(nm);
             px += w + 3;
@@ -504,11 +372,11 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
 
         uint32_t elapsed = millis() - startMs;
         int progW = constrain(static_cast<int>((elapsed * 228) / durationMs), 8, 228);
-        _canvas.fillRect(6, 106, 228, 3, rgb(20, 28, 40));
-        _canvas.fillRect(6, 106, progW, 3, rgb(56, 189, 248));
+        _canvas.fillRect(6, 106, 228, 3, rgb565(20, 28, 40));
+        _canvas.fillRect(6, 106, progW, 3, UiTheme::kCyan);
 
-        _canvas.fillRect(0, 122, 240, 13, rgb(10, 14, 20));
-        _canvas.setTextColor(rgb(120, 136, 156));
+        _canvas.fillRect(0, 122, 240, 13, rgb565(10, 14, 20));
+        _canvas.setTextColor(rgb565(120, 136, 156));
         _canvas.setCursor(6, 125);
         _canvas.print("INVIO:Scheda  D:Salva SD  H:Manuale");
 
@@ -516,94 +384,96 @@ void MinimalUI::showBootSummary(uint32_t durationMs) {
         delay(18);
     }
 
+    _lastInputMs = millis();
     syncKeyboardBaseline();
 }
 
-void MinimalUI::handleModuleToggle(int idx) {
+void MinimalUI::handleModuleToggle(ModuleId id) {
     refreshSnapshot();
-    switch (idx) {
-        case 0: {
+    switch (id) {
+        case ModuleId::REAR_CAP: {
             uint8_t next = (static_cast<uint8_t>(_snapMods.rearCap) + 1) % 3;
-            _sensors.toggleModuleById(0);
+            _sensors.toggleModule(ModuleId::REAR_CAP);
             const char* cMsg = (next == 1) ? "Cap: CC1101 + NFC" :
                                (next == 2) ? "Cap: SX1262 + GNSS" : "Cap: Disattivato";
-            showToast(cMsg, rgb(56, 189, 248));
+            showToast(cMsg, UiTheme::kCyan);
             break;
         }
-        case 1:
-            _sensors.toggleModuleById(1);
-            showToast(!_snapMods.wifi24gEnabled ? "Wi-Fi 2.4G: ATTIVO" : "Wi-Fi 2.4G: SPENTO", rgb(52, 211, 153));
+        case ModuleId::WIFI_2G4:
+            _sensors.toggleModule(ModuleId::WIFI_2G4);
+            showToast(!_snapMods.wifi24gEnabled ? "Wi-Fi 2.4G: ATTIVO" : "Wi-Fi 2.4G: SPENTO", UiTheme::kEmerald);
             break;
-        case 2:
-            _sensors.toggleModuleById(2);
-            showToast(!_snapMods.ble24gEnabled ? "BLE NimBLE: ATTIVO" : "BLE NimBLE: SPENTO", rgb(52, 211, 153));
+        case ModuleId::BLE_5:
+            _sensors.toggleModule(ModuleId::BLE_5);
+            showToast(!_snapMods.ble24gEnabled ? "BLE NimBLE: ATTIVO" : "BLE NimBLE: SPENTO", UiTheme::kEmerald);
             break;
-        case 3:
+        case ModuleId::MEMS_MIC:
             if (_snapMods.micOnline) {
-                _sensors.toggleModuleById(3);
-                showToast(!_snapMods.acousticMicEnabled ? "Mic MEMS: ATTIVO" : "Mic MEMS: SPENTO", rgb(244, 114, 182));
+                _sensors.toggleModule(ModuleId::MEMS_MIC);
+                showToast(!_snapMods.acousticMicEnabled ? "Mic MEMS: ATTIVO" : "Mic MEMS: SPENTO", UiTheme::kRose);
             } else {
-                showToast("Mic MEMS non disponibile", rgb(248, 113, 113));
+                showToast("Mic MEMS non disponibile", UiTheme::kDanger);
             }
             break;
-        case 4:
-            _sensors.toggleModuleById(4);
-            showToast(!_snapMods.imuCompassEnabled ? "Bussola 3D: ATTIVA" : "Bussola 3D: SPENTA", rgb(96, 165, 250));
+        case ModuleId::IMU_COMPASS:
+            _sensors.toggleModule(ModuleId::IMU_COMPASS);
+            showToast(!_snapMods.imuCompassEnabled ? "Bussola 3D: ATTIVA" : "Bussola 3D: SPENTA", UiTheme::kSkyBlue);
             break;
-        case 5:
+        case ModuleId::SUB_GHZ:
             if (_snapMods.rearCapOnline) {
-                _sensors.toggleModuleById(5);
-                showToast(!_snapMods.subGhzEnabled ? "Sub-GHz: ATTIVO" : "Sub-GHz: SPENTO", rgb(56, 189, 248));
+                _sensors.toggleModule(ModuleId::SUB_GHZ);
+                showToast(!_snapMods.subGhzEnabled ? "Sub-GHz: ATTIVO" : "Sub-GHz: SPENTO", UiTheme::kCyan);
             } else {
-                showToast("Cap Sub-GHz non rilevato", rgb(248, 113, 113));
+                showToast("Cap Sub-GHz non rilevato", UiTheme::kDanger);
             }
             break;
-        case 6:
+        case ModuleId::NFC_13M:
             if (_snapMods.nfcOnline) {
-                _sensors.toggleModuleById(6);
-                showToast(!_snapMods.nfc13mEnabled ? "NFC 13.56M: ATTIVO" : "NFC 13.56M: SPENTO", rgb(45, 212, 191));
+                _sensors.toggleModule(ModuleId::NFC_13M);
+                showToast(!_snapMods.nfc13mEnabled ? "NFC 13.56M: ATTIVO" : "NFC 13.56M: SPENTO", UiTheme::kMint);
             } else {
-                showToast("ST25R3916 non rilevato", rgb(248, 113, 113));
+                showToast("ST25R3916 non rilevato", UiTheme::kDanger);
             }
             break;
-        case 7:
+        case ModuleId::GNSS_L1:
             if (_snapMods.rearCap == RearCapMode::CAP_LORA1262_U214) {
-                _sensors.toggleModuleById(7);
-                showToast(!_snapMods.gnssEnabled ? "GNSS L1: ATTIVO" : "GNSS L1: SPENTO", rgb(96, 165, 250));
+                _sensors.toggleModule(ModuleId::GNSS_L1);
+                showToast(!_snapMods.gnssEnabled ? "GNSS L1: ATTIVO" : "GNSS L1: SPENTO", UiTheme::kSkyBlue);
             } else {
-                showToast("Richiede Cap LoRa-1262", rgb(248, 113, 113));
+                showToast("Richiede Cap LoRa-1262", UiTheme::kDanger);
             }
             break;
-        case 8:
+        case ModuleId::RADAR_24G:
             if (_snapMods.rearCap == RearCapMode::CAP_LORA1262_U214) {
-                showToast("UART1 in uso dal GNSS", rgb(251, 191, 36));
+                showToast("UART1 in uso dal GNSS", UiTheme::kGold);
             } else {
-                _sensors.toggleModuleById(8);
-                showToast(!_snapMods.extMw24gEnabled ? "Radar 24G: ATTIVO" : "Radar 24G: SPENTO", rgb(163, 230, 53));
+                _sensors.toggleModule(ModuleId::RADAR_24G);
+                showToast(!_snapMods.extMw24gEnabled ? "Radar 24G: ATTIVO" : "Radar 24G: SPENTO", UiTheme::kLime);
             }
             break;
-        case 9:
-            _sensors.toggleModuleById(9);
-            showToast(!_snapMods.extIrRxEnabled ? "Unit IR U002 RX: ON" : "Unit IR U002 RX: OFF", rgb(251, 146, 60));
+        case ModuleId::UNIT_IR_U002:
+            _sensors.toggleModule(ModuleId::UNIT_IR_U002);
+            showToast(!_snapMods.extIrRxEnabled ? "Unit IR U002 RX: ON" : "Unit IR U002 RX: OFF", UiTheme::kAmber);
             break;
-        case 10:
-            _sensors.toggleModuleById(10);
-            showToast(!_snapMods.irBeaconTxEnabled ? "Beacon IR G44+G2: ON" : "Beacon IR G44+G2: OFF", rgb(251, 146, 60));
+        case ModuleId::IR_BEACON_TX:
+            _sensors.toggleModule(ModuleId::IR_BEACON_TX);
+            showToast(!_snapMods.irBeaconTxEnabled ? "Beacon RMT 38k: ON" : "Beacon RMT 38k: OFF", UiTheme::kAmber);
             break;
-        case 11:
-            _sensors.toggleModuleById(11);
-            showToast(!_snapMods.extUvEnabled ? "Sensore UV: ATTIVO" : "Sensore UV: SPENTO", rgb(192, 132, 252));
+        case ModuleId::UV_SENSOR:
+            _sensors.toggleModule(ModuleId::UV_SENSOR);
+            showToast(!_snapMods.extUvEnabled ? "Sensore UV: ATTIVO" : "Sensore UV: SPENTO", UiTheme::kViolet);
             break;
-        case 12:
-            _sensors.toggleModuleById(12);
-            showToast(!_snapMods.audioClickEnabled ? "Audio Sonar: ATTIVO" : "Audio Sonar: MUTO", rgb(226, 232, 240));
+        case ModuleId::AUDIO_SONAR:
+            _sensors.toggleModule(ModuleId::AUDIO_SONAR);
+            showToast(!_snapMods.audioClickEnabled ? "Audio Sonar: ATTIVO" : "Audio Sonar: MUTO", UiTheme::kTextPlatinum);
             break;
-        case 13:
-            _sensors.toggleModuleById(13);
-            showToast(!_snapMods.sdLoggingEnabled ? "Auto-Log SD: ATTIVO" : "Auto-Log SD: PAUSA", rgb(52, 211, 153));
+        case ModuleId::SD_LOGGER:
+            _sensors.toggleModule(ModuleId::SD_LOGGER);
+            showToast(!_snapMods.sdLoggingEnabled ? "Auto-Log SD: ATTIVO" : "Auto-Log SD: PAUSA", UiTheme::kEmerald);
             break;
         default: break;
     }
+    invalidateSnapshot();
 }
 
 void MinimalUI::adjustBandItem(int dir) {
@@ -611,49 +481,66 @@ void MinimalUI::adjustBandItem(int dir) {
     switch (_bandCursor) {
         case 0:
             _sensors.cycleDomainFilter(dir);
+            invalidateSnapshot();
             break;
         case 1:
             _sensors.adjustSquelch(dir);
+            invalidateSnapshot();
             break;
         case 2:
             _sensors.adjustWifiChannel(dir);
+            invalidateSnapshot();
             break;
         case 3:
             _sensors.cycleWifiMode();
+            invalidateSnapshot();
             break;
         case 4:
             if (_snapMods.rearCapOnline) {
                 _sensors.cycleSubGhzPreset(dir);
+                invalidateSnapshot();
             } else {
-                showToast("Inserire Cap Sub-GHz", rgb(248, 113, 113));
+                showToast("Inserire Cap Sub-GHz", UiTheme::kDanger);
             }
             break;
         case 5:
             if (_snapMods.rearCapOnline) {
                 _sensors.stepFrequency(dir);
+                invalidateSnapshot();
             } else {
-                showToast("Inserire Cap Sub-GHz", rgb(248, 113, 113));
+                showToast("Inserire Cap Sub-GHz", UiTheme::kDanger);
             }
             break;
         case 6:
             _sensors.adjustPathLoss(dir);
+            invalidateSnapshot();
             break;
         case 7:
             _sensors.cycleRadarRange();
+            invalidateSnapshot();
             break;
         default: break;
     }
 }
 
 void MinimalUI::handleKeyboard(uint32_t nowMs) {
+    invalidateSnapshot();
+
+    // Auto-dim LCD after 45 seconds of inactivity to conserve battery
+    if (!_screenDimmed && _lastInputMs != 0 && (nowMs - _lastInputMs >= UiTheme::kAutoDimTimeoutMs)) {
+        _screenDimmed = true;
+        M5Cardputer.Display.setBrightness(UiTheme::kAutoDimBrightness);
+    }
+
     if (M5Cardputer.BtnA.wasPressed()) {
+        noteUserActivity(nowMs);
         if (_helpOpen) {
             _helpOpen = false;
         } else {
             _sensors.cycleDomainFilter(+1);
-            refreshSnapshot();
+            refreshSnapshot(true);
             char msg[28];
-            snprintf(msg, sizeof(msg), "Banda: %s", domainShortName(_snapFilt.activeDomain));
+            snprintf(msg, sizeof(msg), "Banda: %s", SpectrumNames::domainShort(_snapFilt.activeDomain));
             showToast(msg, domainColor(_snapFilt.activeDomain));
         }
     }
@@ -675,6 +562,10 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
     _prevSpecMask = curSpec;
     _prevWordLen  = curLen;
     memcpy(_prevWord, curWord, curLen);
+
+    if (curSpec != 0 || curLen > 0) {
+        noteUserActivity(nowMs);
+    }
 
     auto isNewChar = [&](char target) -> bool {
         bool inCur = false;
@@ -744,7 +635,6 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
             _helpOpen = false;
             return;
         }
-        // Horizontal chapter switching via ',' / '/' or '1'..'5'
         if (leftTrig) {
             _helpChapter = (_helpChapter + 4) % 5;
             _helpScroll  = 0;
@@ -761,7 +651,7 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
         if (charJust('4')) { _helpChapter = 3; _helpScroll = 0; return; }
         if (charJust('5')) { _helpChapter = 4; _helpScroll = 0; return; }
 
-        int maxScroll = max(0, kManualChapters[_helpChapter].count - 7);
+        int maxScroll = max(0, ManualContent::kManualChapters[_helpChapter].count - 7);
         if (upTrig && _helpScroll > 0) --_helpScroll;
         if (downTrig && _helpScroll < maxScroll) ++_helpScroll;
         if (spaceTrig) {
@@ -804,93 +694,116 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
     }
     if (charJust('b', 'B')) {
         _sensors.cycleDomainFilter(+1);
-        refreshSnapshot();
+        refreshSnapshot(true);
         char msg[28];
-        snprintf(msg, sizeof(msg), "Banda: %s", domainShortName(_snapFilt.activeDomain));
+        snprintf(msg, sizeof(msg), "Banda: %s", SpectrumNames::domainShort(_snapFilt.activeDomain));
         showToast(msg, domainColor(_snapFilt.activeDomain));
         return;
     }
     if (escTrig) {
         _sensors.resetDomainToAll();
-        showToast("Filtro: TUTTE LE BANDE", rgb(226, 232, 240));
+        invalidateSnapshot();
+        showToast("Filtro: TUTTE LE BANDE", UiTheme::kTextPlatinum);
         return;
     }
     if (charJust('q', 'Q')) {
         _sensors.toggleAutoSquelch();
-        refreshSnapshot();
+        refreshSnapshot(true);
         char msg[30];
         if (_snapFilt.autoSquelch) {
             snprintf(msg, sizeof(msg), "Squelch AUTO (NF+%ddB)", _snapFilt.squelchMarginDb);
         } else {
             snprintf(msg, sizeof(msg), "Squelch MAN (%d dBm)", _snapFilt.rssiThresholdDbm);
         }
-        showToast(msg, rgb(52, 211, 153));
+        showToast(msg, UiTheme::kEmerald);
         return;
     }
     if (charJust('w', 'W')) {
         _sensors.cycleWifiMode();
-        refreshSnapshot();
+        refreshSnapshot(true);
         char msg[30];
-        snprintf(msg, sizeof(msg), "Wi-Fi 2.4G: %s", wifiModeName(_snapMods.wifiMode));
-        showToast(msg, rgb(52, 211, 153));
+        snprintf(msg, sizeof(msg), "Wi-Fi 2.4G: %s", SpectrumNames::wifiMode(_snapMods.wifiMode));
+        showToast(msg, UiTheme::kEmerald);
         return;
     }
     if (charJust('p', 'P')) {
         refreshSnapshot();
         if (_snapMods.rearCapOnline) {
             _sensors.cycleSubGhzPreset(+1);
-            refreshSnapshot();
+            refreshSnapshot(true);
             char msg[28];
             snprintf(msg, sizeof(msg), "Preset: %.2f MHz", _snapFilt.subGhzFreqMHz);
-            showToast(msg, rgb(56, 189, 248));
+            showToast(msg, UiTheme::kCyan);
         } else {
-            showToast("Nessun Cap Sub-GHz", rgb(248, 113, 113));
+            showToast("Nessun Cap Sub-GHz", UiTheme::kDanger);
         }
         return;
     }
     if (charJust('r', 'R')) {
         _sensors.cycleRadarRange();
-        refreshSnapshot();
+        refreshSnapshot(true);
         char rng[10], msg[28];
         formatDistance(_snapFilt.radarMaxRangeM, rng, sizeof(rng));
         snprintf(msg, sizeof(msg), "Portata Radar: %s", rng);
-        showToast(msg, rgb(56, 189, 248));
+        showToast(msg, UiTheme::kCyan);
+        return;
+    }
+    if (charJust('o', 'O')) {
+        SourceSortMode nextOrder = _sensors.cycleSortMode();
+        invalidateSnapshot();
+        char msg[30];
+        snprintf(msg, sizeof(msg), "Ordine Lista: %s", SpectrumNames::sortMode(nextOrder));
+        showToast(msg, UiTheme::kCyan);
+        return;
+    }
+    if (charJust('v', 'V')) {
+        uint8_t br = _sensors.cycleBrightness();
+        _screenDimmed = false;
+        M5Cardputer.Display.setBrightness(br);
+        invalidateSnapshot();
+        unsigned pct = (static_cast<unsigned>(br) * 100u + 127u) / 255u;
+        char msg[30];
+        snprintf(msg, sizeof(msg), "Luminosita LCD: %u%%", pct);
+        showToast(msg, UiTheme::kViolet);
         return;
     }
     if (charJust('s', 'S')) {
         refreshSnapshot();
         bool nextPaused = !_snapMods.scanPaused;
         _sensors.setScanPaused(nextPaused);
+        invalidateSnapshot();
         showToast(nextPaused ? "Scansione: IN PAUSA" : "Scansione: ATTIVA",
-                  nextPaused ? rgb(251, 191, 36) : rgb(52, 211, 153));
+                  nextPaused ? UiTheme::kGold : UiTheme::kEmerald);
         return;
     }
     if (charJust('z', 'Z')) {
         _sensors.requestZeroHeadingAndCalibrate();
-        showToast("Bussola 0 + Taratura IMU", rgb(96, 165, 250));
+        invalidateSnapshot();
+        showToast("Bussola 0 + Tara IMU 3D...", UiTheme::kSkyBlue);
         return;
     }
     if (charJust('m', 'M')) {
-        handleModuleToggle(12);
+        handleModuleToggle(ModuleId::AUDIO_SONAR);
         return;
     }
     if (charJust('d', 'D')) {
         _sensors.requestSdDumpNow();
-        showToast("Salvataggio su microSD...", rgb(52, 211, 153), 1400);
+        showToast("Salvataggio su microSD...", UiTheme::kEmerald, 1400);
         return;
     }
     if (charJust('a', 'A')) {
         _sensors.requestAutoDetect();
-        showToast("Rilevamento HW, U002 e SD", rgb(56, 189, 248), 1500);
+        showToast("Rilevamento HW, U002 e SD", UiTheme::kCyan, 1500);
         return;
     }
     if (charJust('c', 'C') || backTrig) {
         _detailOpen  = false;
         _selectedUid = 0;
         _sensors.clearSources();
+        invalidateSnapshot();
         memset(_peakBins, 0, sizeof(_peakBins));
         _selectedSrcIdx = 0;
-        showToast("Lista live pulita (SD intatta)", rgb(148, 163, 184));
+        showToast("Lista live pulita (SD intatta)", UiTheme::kTextMuted);
         return;
     }
 
@@ -900,27 +813,27 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
     if (_page == UIPage::SPATIAL_RADAR) {
         if (upTrig)    moveSourceSelection(-1);
         if (downTrig)  moveSourceSelection(+1);
-        if (leftTrig)  _sensors.stepFrequency(-1);
-        if (rightTrig) _sensors.stepFrequency(+1);
+        if (leftTrig)  { _sensors.stepFrequency(-1); invalidateSnapshot(); }
+        if (rightTrig) { _sensors.stepFrequency(+1); invalidateSnapshot(); }
         if (enterTrig || spaceTrig) {
             refreshSnapshot();
             if (_snapCount > 0) {
                 _detailOpen = true;
             } else {
-                showToast("Nessuna sorgente attiva", rgb(148, 163, 184));
+                showToast("Nessuna sorgente attiva", UiTheme::kTextMuted);
             }
         }
     } else if (_page == UIPage::SOURCE_LIST) {
         if (upTrig)    moveSourceSelection(-1);
         if (downTrig)  moveSourceSelection(+1);
-        if (leftTrig)  _sensors.cycleDomainFilter(-1);
-        if (rightTrig) _sensors.cycleDomainFilter(+1);
+        if (leftTrig)  { _sensors.cycleDomainFilter(-1); invalidateSnapshot(); }
+        if (rightTrig) { _sensors.cycleDomainFilter(+1); invalidateSnapshot(); }
         if (enterTrig || spaceTrig) {
             refreshSnapshot();
             if (_snapCount > 0) {
                 _detailOpen = true;
             } else {
-                showToast("Nessuna sorgente in lista", rgb(148, 163, 184));
+                showToast("Nessuna sorgente in lista", UiTheme::kTextMuted);
             }
         }
     } else if (_page == UIPage::SPECTRUM_BAND) {
@@ -932,29 +845,31 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
         if (enterTrig || spaceTrig) {
             if (_bandCursor == 0) {
                 _sensors.cycleDomainFilter(+1);
+                invalidateSnapshot();
             } else if (_bandCursor == 1) {
                 _sensors.toggleAutoSquelch();
-                refreshSnapshot();
-                showToast(_snapFilt.autoSquelch ? "Squelch: AUTOMATICO" : "Squelch: MANUALE", rgb(52, 211, 153));
+                refreshSnapshot(true);
+                showToast(_snapFilt.autoSquelch ? "Squelch: AUTOMATICO" : "Squelch: MANUALE", UiTheme::kEmerald);
             } else if (_bandCursor == 3) {
                 _sensors.cycleWifiMode();
-                refreshSnapshot();
-                showToast(wifiModeName(_snapMods.wifiMode), rgb(52, 211, 153));
+                refreshSnapshot(true);
+                showToast(SpectrumNames::wifiMode(_snapMods.wifiMode), UiTheme::kEmerald);
             } else if (_bandCursor == 7) {
                 _sensors.cycleRadarRange();
+                invalidateSnapshot();
             } else {
                 _sensors.toggleSubGhzSweep();
-                refreshSnapshot();
+                refreshSnapshot(true);
                 showToast(_snapFilt.subGhzSweepMode ? "Sub-GHz: SWEEP ATTIVO" : "Sub-GHz: FREQ FISSA",
-                          rgb(56, 189, 248));
+                          UiTheme::kCyan);
             }
         }
     } else if (_page == UIPage::MODULE_MATRIX) {
-        constexpr int TOTAL_MODS = 14;
+        constexpr int TOTAL_MODS = static_cast<int>(ModuleId::COUNT);
         if (upTrig)   _moduleCursor = (_moduleCursor + TOTAL_MODS - 1) % TOTAL_MODS;
         if (downTrig) _moduleCursor = (_moduleCursor + 1) % TOTAL_MODS;
         if (enterTrig || spaceTrig || leftTrig || rightTrig) {
-            handleModuleToggle(_moduleCursor);
+            handleModuleToggle(static_cast<ModuleId>(_moduleCursor));
         }
     }
 }
@@ -964,13 +879,13 @@ void MinimalUI::handleKeyboard(uint32_t nowMs) {
 // ============================================================================
 
 void MinimalUI::drawTopBar(uint32_t nowMs) {
-    _canvas.fillRect(0, 0, 240, 14, rgb(10, 14, 21));
+    _canvas.fillRect(0, 0, 240, 14, UiTheme::kBgTopBar);
 
     uint16_t domCol    = domainColor(_snapFilt.activeDomain);
-    const char* domTxt = domainShortName(_snapFilt.activeDomain);
+    const char* domTxt = SpectrumNames::domainShort(_snapFilt.activeDomain);
     int pillW = max(34, static_cast<int>(strlen(domTxt)) * 6 + 6);
     _canvas.fillRoundRect(2, 2, pillW, 10, 2, domCol);
-    _canvas.setTextColor(rgb(8, 10, 15));
+    _canvas.setTextColor(UiTheme::kTextDarkOnPill);
     _canvas.setTextSize(1);
     int txtX = 2 + (pillW - static_cast<int>(strlen(domTxt)) * 6) / 2;
     _canvas.setCursor(txtX, 3);
@@ -978,57 +893,72 @@ void MinimalUI::drawTopBar(uint32_t nowMs) {
 
     int envX = pillW + 4;
     if (_snapMods.scanPaused) {
-        _canvas.fillRoundRect(envX, 2, 34, 10, 2, rgb(251, 191, 36));
-        _canvas.setTextColor(rgb(10, 14, 20));
+        _canvas.fillRoundRect(envX, 2, 34, 10, 2, UiTheme::kGold);
+        _canvas.setTextColor(rgb565(10, 14, 20));
         _canvas.setCursor(envX + 2, 3);
         _canvas.print("PAUSA");
     } else {
-        uint16_t pulseCol = ((nowMs / 450) % 2 == 0) ? rgb(52, 211, 153) : rgb(22, 101, 74);
+        uint16_t pulseCol = ((nowMs / 450) % 2 == 0) ? UiTheme::kEmerald : rgb565(22, 101, 74);
         _canvas.fillCircle(envX + 2, 7, 2, pulseCol);
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(envX + 6, 3);
-        _canvas.print(envProfileName(_snapEnv.profile));
+        _canvas.print(SpectrumNames::envProfile(_snapEnv.profile));
     }
 
     // Cap or Sniffer badge
     const char* capStr = (_snapMods.wifiMode == Wifi24gMode::AP_ONLY) ? "BASE" : "SNIFF";
-    uint16_t capCol    = (_snapMods.wifiMode == Wifi24gMode::AP_ONLY) ? rgb(100, 116, 139) : rgb(52, 211, 153);
+    uint16_t capCol    = (_snapMods.wifiMode == Wifi24gMode::AP_ONLY) ? rgb565(100, 116, 139) : UiTheme::kEmerald;
     if (_snapMods.rearCap == RearCapMode::CAP_CC1101_U219) {
         capStr = "CC1101";
-        capCol = (_snapMods.rearCapOnline || _snapMods.nfcOnline) ? rgb(56, 189, 248) : rgb(248, 113, 113);
+        capCol = (_snapMods.rearCapOnline || _snapMods.nfcOnline) ? UiTheme::kCyan : UiTheme::kDanger;
     } else if (_snapMods.rearCap == RearCapMode::CAP_LORA1262_U214) {
         capStr = "SX1262";
-        capCol = _snapMods.rearCapOnline ? rgb(52, 211, 153) : rgb(248, 113, 113);
+        capCol = _snapMods.rearCapOnline ? UiTheme::kEmerald : UiTheme::kDanger;
     }
     _canvas.setTextColor(capCol);
     _canvas.setCursor(100, 3);
     _canvas.print(capStr);
 
-    // Target Lock ('LOCK') / microSD Logger ('SD OK' / 'SD*') / Sonar ('SND') / Auto-Squelch ('ASQ')
+    // Status slot: Target Lock / IMU Tare / SD Error / SD Active / Sonar / Auto-Squelch
     if (_snapFilt.lockedSourceUid != 0) {
-        _canvas.fillRoundRect(139, 2, 26, 10, 2, rgb(251, 191, 36));
-        _canvas.setTextColor(rgb(10, 14, 20));
+        _canvas.fillRoundRect(139, 2, 26, 10, 2, UiTheme::kGold);
+        _canvas.setTextColor(rgb565(10, 14, 20));
         _canvas.setCursor(141, 3);
         _canvas.print("LOCK");
+    } else if (_snapEnv.imuCalibrating) {
+        _canvas.fillRoundRect(139, 2, 26, 10, 2, UiTheme::kSkyBlue);
+        _canvas.setTextColor(UiTheme::kTextDarkOnPill);
+        _canvas.setCursor(140, 3);
+        _canvas.print("TARA");
+    } else if (_snapMods.sdCardError) {
+        bool blinkOn = ((nowMs / 380) % 2 == 0);
+        if (blinkOn) {
+            _canvas.fillRoundRect(137, 2, 30, 10, 2, UiTheme::kDanger);
+            _canvas.setTextColor(UiTheme::kTextDarkOnPill);
+        } else {
+            _canvas.setTextColor(UiTheme::kDanger);
+        }
+        _canvas.setCursor(140, 3);
+        _canvas.print("SD!");
     } else if (_snapMods.sdCardOnline && _snapMods.sdLoggingEnabled) {
         bool justWrote = (_snapEnv.sdLastWriteMs > 0 && nowMs >= _snapEnv.sdLastWriteMs &&
                           (nowMs - _snapEnv.sdLastWriteMs < 650u));
         if (justWrote) {
-            _canvas.fillRoundRect(139, 2, 26, 10, 2, rgb(52, 211, 153));
-            _canvas.setTextColor(rgb(8, 10, 15));
+            _canvas.fillRoundRect(139, 2, 26, 10, 2, UiTheme::kEmerald);
+            _canvas.setTextColor(UiTheme::kTextDarkOnPill);
             _canvas.setCursor(143, 3);
             _canvas.print("SD*");
         } else {
-            _canvas.setTextColor(rgb(52, 211, 153));
+            _canvas.setTextColor(UiTheme::kEmerald);
             _canvas.setCursor(137, 3);
             _canvas.print("SD OK");
         }
     } else if (_snapMods.audioClickEnabled) {
-        _canvas.setTextColor(rgb(251, 191, 36));
+        _canvas.setTextColor(UiTheme::kGold);
         _canvas.setCursor(145, 3);
         _canvas.print("SND");
     } else if (_snapFilt.autoSquelch) {
-        _canvas.setTextColor(rgb(96, 165, 250));
+        _canvas.setTextColor(UiTheme::kSkyBlue);
         _canvas.setCursor(145, 3);
         _canvas.print("ASQ");
     }
@@ -1036,28 +966,29 @@ void MinimalUI::drawTopBar(uint32_t nowMs) {
     // 3D Heading
     char hdgBuf[8];
     snprintf(hdgBuf, sizeof(hdgBuf), "%03d", static_cast<int>(_snapEnv.headingDeg));
-    _canvas.setTextColor(rgb(148, 163, 184));
+    _canvas.setTextColor(UiTheme::kTextMuted);
     _canvas.setCursor(168, 3);
     _canvas.print(hdgBuf);
-    _canvas.drawCircle(188, 4, 1, rgb(148, 163, 184));
+    _canvas.drawCircle(188, 4, 1, UiTheme::kTextMuted);
 
-    // Battery
+    // Battery (with critical red alert <= 15%)
     char batBuf[6];
     snprintf(batBuf, sizeof(batBuf), "%u%%", _snapEnv.batteryPct);
-    _canvas.setTextColor(rgb(148, 163, 184));
+    uint16_t batTxtCol = (_snapEnv.batteryPct <= 10) ? UiTheme::kDanger : UiTheme::kTextMuted;
+    _canvas.setTextColor(batTxtCol);
     _canvas.setCursor(_snapEnv.batteryPct >= 100 ? 192 : 197, 3);
     _canvas.print(batBuf);
 
-    _canvas.drawRect(221, 3, 15, 8, rgb(110, 124, 142));
-    _canvas.fillRect(236, 5, 2, 4, rgb(110, 124, 142));
+    _canvas.drawRect(221, 3, 15, 8, rgb565(110, 124, 142));
+    _canvas.fillRect(236, 5, 2, 4, rgb565(110, 124, 142));
     int fillW = (_snapEnv.batteryPct * 11) / 100;
-    uint16_t batCol = (_snapEnv.batteryPct > 20) ? rgb(52, 211, 153) : rgb(248, 113, 113);
+    uint16_t batCol = (_snapEnv.batteryPct > 20) ? UiTheme::kEmerald : UiTheme::kDanger;
     if (fillW > 0) _canvas.fillRect(223, 5, fillW, 4, batCol);
 }
 
 void MinimalUI::drawTabBar() {
-    _canvas.fillRect(0, 14, 240, 13, rgb(13, 19, 28));
-    _canvas.drawFastHLine(0, 26, 240, rgb(28, 39, 54));
+    _canvas.fillRect(0, 14, 240, 13, UiTheme::kBgTabBar);
+    _canvas.drawFastHLine(0, 26, 240, UiTheme::kBorderTab);
 
     struct TabItem {
         const char* label;
@@ -1075,35 +1006,35 @@ void MinimalUI::drawTabBar() {
     for (int i = 0; i < 4; ++i) {
         bool active = (static_cast<int>(_page) == i);
         if (active) {
-            _canvas.fillRect(tabs[i].x, 14, tabs[i].w, 12, rgb(22, 32, 46));
+            _canvas.fillRect(tabs[i].x, 14, tabs[i].w, 12, UiTheme::kBgTabActive);
             _canvas.fillRect(tabs[i].x, 25, tabs[i].w, 2, accent);
-            _canvas.setTextColor(rgb(248, 250, 252));
+            _canvas.setTextColor(UiTheme::kTextBright);
         } else {
-            _canvas.setTextColor(rgb(112, 128, 148));
+            _canvas.setTextColor(UiTheme::kTextDim);
         }
         int tx = tabs[i].x + (tabs[i].w - static_cast<int>(strlen(tabs[i].label)) * 6) / 2;
         _canvas.setCursor(tx, 17);
         _canvas.print(tabs[i].label);
     }
 
-    _canvas.fillRoundRect(219, 15, 19, 10, 2, rgb(30, 44, 62));
-    _canvas.setTextColor(rgb(125, 211, 252));
+    _canvas.fillRoundRect(219, 15, 19, 10, 2, rgb565(30, 44, 62));
+    _canvas.setTextColor(UiTheme::kSkyLight);
     _canvas.setCursor(223, 16);
     _canvas.print("?H");
 }
 
 void MinimalUI::drawContextInfoStrip(const char* infoText, uint16_t accentCol) {
-    _canvas.fillRoundRect(4, 109, 232, 12, 2, rgb(13, 20, 30));
+    _canvas.fillRoundRect(4, 109, 232, 12, 2, UiTheme::kBgStrip);
     _canvas.fillRect(4, 109, 2, 12, accentCol);
-    _canvas.setTextColor(rgb(176, 192, 212));
+    _canvas.setTextColor(rgb565(176, 192, 212));
     _canvas.setCursor(9, 111);
     _canvas.print(infoText);
 }
 
 void MinimalUI::drawBottomHint(const char* hintText) {
-    _canvas.fillRect(0, 123, 240, 12, rgb(10, 14, 21));
-    _canvas.drawFastHLine(0, 123, 240, rgb(24, 34, 48));
-    _canvas.setTextColor(rgb(130, 146, 166));
+    _canvas.fillRect(0, 123, 240, 12, UiTheme::kBgTopBar);
+    _canvas.drawFastHLine(0, 123, 240, UiTheme::kBorderSubtle);
+    _canvas.setTextColor(rgb565(130, 146, 166));
     _canvas.setCursor(4, 126);
     _canvas.print(hintText);
 }
@@ -1116,9 +1047,9 @@ void MinimalUI::drawToastOverlay(uint32_t nowMs) {
     int boxX  = (240 - boxW) / 2;
     int boxY  = 105;
 
-    _canvas.fillRoundRect(boxX, boxY, boxW, 15, 3, rgb(14, 21, 32));
+    _canvas.fillRoundRect(boxX, boxY, boxW, 15, 3, UiTheme::kBgToast);
     _canvas.drawRoundRect(boxX, boxY, boxW, 15, 3, _toastColor);
-    _canvas.setTextColor(rgb(245, 248, 252));
+    _canvas.setTextColor(rgb565(245, 248, 252));
     _canvas.setCursor(boxX + (boxW - textW) / 2, boxY + 4);
     _canvas.print(_toastText);
 }
@@ -1127,18 +1058,18 @@ void MinimalUI::drawPolarLobeWidget(int cx, int cy, int radius,
                                     const SignalSource& src, uint32_t nowMs, bool showTargetDot) {
     float fovRad = 26.0f * DEG_TO_RAD;
     _canvas.drawLine(cx, cy, cx - static_cast<int>(sinf(fovRad) * radius),
-                     cy - static_cast<int>(cosf(fovRad) * radius), rgb(18, 28, 40));
+                     cy - static_cast<int>(cosf(fovRad) * radius), rgb565(18, 28, 40));
     _canvas.drawLine(cx, cy, cx + static_cast<int>(sinf(fovRad) * radius),
-                     cy - static_cast<int>(cosf(fovRad) * radius), rgb(18, 28, 40));
+                     cy - static_cast<int>(cosf(fovRad) * radius), rgb565(18, 28, 40));
 
-    _canvas.drawCircle(cx, cy, radius / 3,       rgb(20, 30, 42));
-    _canvas.drawCircle(cx, cy, (radius * 2) / 3, rgb(22, 33, 46));
-    _canvas.drawCircle(cx, cy, radius,           rgb(36, 52, 70));
+    _canvas.drawCircle(cx, cy, radius / 3,       rgb565(20, 30, 42));
+    _canvas.drawCircle(cx, cy, (radius * 2) / 3, rgb565(22, 33, 46));
+    _canvas.drawCircle(cx, cy, radius,           rgb565(36, 52, 70));
 
-    _canvas.drawFastVLine(cx, cy - radius - 2, 4, rgb(56, 74, 96));
-    _canvas.drawFastVLine(cx, cy + radius - 1, 4, rgb(34, 48, 66));
-    _canvas.drawFastHLine(cx - radius - 2, cy, 4, rgb(34, 48, 66));
-    _canvas.drawFastHLine(cx + radius - 1, cy, 4, rgb(34, 48, 66));
+    _canvas.drawFastVLine(cx, cy - radius - 2, 4, rgb565(56, 74, 96));
+    _canvas.drawFastVLine(cx, cy + radius - 1, 4, rgb565(34, 48, 66));
+    _canvas.drawFastHLine(cx - radius - 2, cy, 4, rgb565(34, 48, 66));
+    _canvas.drawFastHLine(cx + radius - 1, cy, 4, rgb565(34, 48, 66));
 
     // Render 16-sector (22.5 deg) radiation lobe
     int visited = 0;
@@ -1158,15 +1089,15 @@ void MinimalUI::drawPolarLobeWidget(int cx, int cy, int radius,
             float relA = ((k * 22.5f + 11.25f) - _snapEnv.headingDeg) * DEG_TO_RAD;
             int lx = cx + static_cast<int>(roundf(sinf(relA) * norm * radius));
             int ly = cy - static_cast<int>(roundf(cosf(relA) * norm * radius));
-            _canvas.drawLine(cx, cy, lx, ly, rgb(24, 48, 68));
+            _canvas.drawLine(cx, cy, lx, ly, rgb565(24, 48, 68));
             if (prevX >= 0 && (k - prevK <= 2)) {
-                _canvas.drawLine(prevX, prevY, lx, ly, rgb(45, 118, 160));
+                _canvas.drawLine(prevX, prevY, lx, ly, rgb565(45, 118, 160));
             }
             if (firstX < 0) { firstX = lx; firstY = ly; firstK = k; }
             prevX = lx; prevY = ly; prevK = k;
         }
         if (visited >= 14 && firstK == 0 && prevK == 15) {
-            _canvas.drawLine(prevX, prevY, firstX, firstY, rgb(45, 118, 160));
+            _canvas.drawLine(prevX, prevY, firstX, firstY, rgb565(45, 118, 160));
         }
     }
 
@@ -1174,10 +1105,10 @@ void MinimalUI::drawPolarLobeWidget(int cx, int cy, int radius,
     float northAngle = -_snapEnv.headingDeg * DEG_TO_RAD;
     int nx = cx + static_cast<int>(sinf(northAngle) * (radius + 3));
     int ny = cy - static_cast<int>(cosf(northAngle) * (radius + 3));
-    _canvas.fillCircle(nx, ny, 2, rgb(96, 165, 250));
+    _canvas.fillCircle(nx, ny, 2, UiTheme::kSkyBlue);
 
     // Observer center node
-    _canvas.fillCircle(cx, cy, 2, rgb(235, 242, 250));
+    _canvas.fillCircle(cx, cy, 2, rgb565(235, 242, 250));
 
     if (showTargetDot) {
         uint16_t col = domainColor(src.domain);
@@ -1186,10 +1117,10 @@ void MinimalUI::drawPolarLobeWidget(int cx, int cy, int radius,
         float normR   = constrain(src.distanceM / _snapFilt.radarMaxRangeM, 0.10f, 0.95f);
         int tx = cx + static_cast<int>(roundf(sinf(relRad) * normR * radius));
         int ty = cy - static_cast<int>(roundf(cosf(relRad) * normR * radius));
-        _canvas.drawLine(cx, cy, tx, ty, isLocked ? rgb(251, 191, 36) : col);
+        _canvas.drawLine(cx, cy, tx, ty, isLocked ? UiTheme::kGold : col);
         int pulse = ((nowMs / 280) % 2 == 0) ? 5 : 6;
-        _canvas.drawCircle(tx, ty, pulse, isLocked ? rgb(251, 191, 36) : col);
-        _canvas.fillCircle(tx, ty, 3, rgb(248, 250, 252));
+        _canvas.drawCircle(tx, ty, pulse, isLocked ? UiTheme::kGold : col);
+        _canvas.fillCircle(tx, ty, 3, UiTheme::kTextBright);
     }
 }
 
@@ -1208,13 +1139,13 @@ void MinimalUI::drawSpatialPage(uint32_t nowMs) {
 
     char cntTag[10];
     snprintf(cntTag, sizeof(cntTag), "%u sig", static_cast<unsigned>(_snapCount));
-    _canvas.setTextColor(rgb(100, 116, 139));
+    _canvas.setTextColor(rgb565(100, 116, 139));
     _canvas.setCursor(4, 29);
     _canvas.print(cntTag);
 
     char rngLbl[12];
     formatDistance(_snapFilt.radarMaxRangeM, rngLbl, sizeof(rngLbl));
-    _canvas.setTextColor(rgb(125, 211, 252));
+    _canvas.setTextColor(UiTheme::kSkyLight);
     _canvas.setCursor(4, 113);
     _canvas.print(rngLbl);
 
@@ -1230,21 +1161,20 @@ void MinimalUI::drawSpatialPage(uint32_t nowMs) {
         bool isLocked = (_snapFilt.lockedSourceUid != 0 && s.uid == _snapFilt.lockedSourceUid);
 
         if (isSel) {
-            _canvas.drawLine(CX, CY, sx, sy, isLocked ? rgb(180, 135, 28) : rgb(52, 76, 104));
+            _canvas.drawLine(CX, CY, sx, sy, isLocked ? rgb565(180, 135, 28) : rgb565(52, 76, 104));
             int pulse = ((nowMs / 280) % 2 == 0) ? 5 : 6;
-            _canvas.drawCircle(sx, sy, pulse, isLocked ? rgb(251, 191, 36) : col);
-            _canvas.fillCircle(sx, sy, 3, rgb(248, 250, 252));
+            _canvas.drawCircle(sx, sy, pulse, isLocked ? UiTheme::kGold : col);
+            _canvas.fillCircle(sx, sy, 3, UiTheme::kTextBright);
         } else if (isLocked) {
-            _canvas.drawRect(sx - 3, sy - 3, 7, 7, rgb(251, 191, 36));
+            _canvas.drawRect(sx - 3, sy - 3, 7, 7, UiTheme::kGold);
             _canvas.fillCircle(sx, sy, 2, col);
         } else {
             _canvas.fillCircle(sx, sy, 2, col);
         }
     }
 
-    _canvas.drawFastVLine(115, 27, 96, rgb(26, 36, 50));
+    _canvas.drawFastVLine(115, 27, 96, UiTheme::kBorderCard);
 
-    // Right Pane: Quick Source Summary + [INVIO: Scheda] prompt
     if (_snapCount > 0) {
         const SignalSource& sel = _snapSources[_selectedSrcIdx];
         uint16_t col  = domainColor(sel.domain);
@@ -1252,24 +1182,24 @@ void MinimalUI::drawSpatialPage(uint32_t nowMs) {
 
         _canvas.setTextColor(col);
         _canvas.setCursor(120, 29);
-        _canvas.print(domainShortName(sel.domain));
+        _canvas.print(SpectrumNames::domainShort(sel.domain));
 
         if (isLocked) {
-            _canvas.setTextColor(rgb(251, 191, 36));
+            _canvas.setTextColor(UiTheme::kGold);
             _canvas.setCursor(154, 29);
             _canvas.print("[L]");
         }
 
         char idxBuf[16];
         snprintf(idxBuf, sizeof(idxBuf), "#%d/%u", _selectedSrcIdx + 1, static_cast<unsigned>(_snapCount));
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         int idxW = static_cast<int>(strlen(idxBuf)) * 6;
         _canvas.setCursor(236 - idxW, 29);
         _canvas.print(idxBuf);
 
         char distBuf[12];
         formatDistance(sel.distanceM, distBuf, sizeof(distBuf));
-        _canvas.setTextColor(rgb(245, 248, 252));
+        _canvas.setTextColor(rgb565(245, 248, 252));
         _canvas.setTextSize(2);
         _canvas.setCursor(120, 40);
         _canvas.print(distBuf);
@@ -1277,14 +1207,14 @@ void MinimalUI::drawSpatialPage(uint32_t nowMs) {
 
         char dirBuf[12];
         formatRelativeBearing(sel.bearingDeg - _snapEnv.headingDeg, dirBuf, sizeof(dirBuf));
-        _canvas.setTextColor(rgb(148, 163, 184));
+        _canvas.setTextColor(UiTheme::kTextMuted);
         _canvas.setCursor(192, 45);
         _canvas.print(dirBuf);
 
         char shortLbl[19];
         strncpy(shortLbl, sel.label, 18);
         shortLbl[18] = '\0';
-        _canvas.setTextColor(rgb(220, 230, 242));
+        _canvas.setTextColor(rgb565(220, 230, 242));
         _canvas.setCursor(120, 59);
         _canvas.print(shortLbl);
 
@@ -1296,27 +1226,27 @@ void MinimalUI::drawSpatialPage(uint32_t nowMs) {
         } else {
             snprintf(lineBuf, sizeof(lineBuf), "%s %.0fdBm", sel.bandText, sel.strengthDbm);
         }
-        _canvas.setTextColor(rgb(138, 154, 174));
+        _canvas.setTextColor(rgb565(138, 154, 174));
         _canvas.setCursor(120, 70);
         _canvas.print(lineBuf);
 
         char lobeBuf[22];
         snprintf(lobeBuf, sizeof(lobeBuf), "Lobo %u%%  [INVIO]", sel.lobeConfidence);
-        _canvas.setTextColor(rgb(96, 165, 250));
+        _canvas.setTextColor(UiTheme::kSkyBlue);
         _canvas.setCursor(120, 81);
         _canvas.print(lobeBuf);
 
-        _canvas.fillRect(120, 91, 114, 3, rgb(22, 30, 42));
+        _canvas.fillRect(120, 91, 114, 3, rgb565(22, 30, 42));
         int barW = constrain(static_cast<int>((sel.strengthDbm + 100.0f) * 1.75f), 4, 114);
         _canvas.fillRect(120, 91, barW, 3, col);
     } else {
-        _canvas.setTextColor(_snapMods.scanPaused ? rgb(251, 191, 36) : rgb(180, 194, 212));
+        _canvas.setTextColor(_snapMods.scanPaused ? UiTheme::kGold : rgb565(180, 194, 212));
         _canvas.setCursor(120, 35);
         _canvas.print(_snapMods.scanPaused ? "SCANSIONE PAUSA" : "SNIFFER ATTIVO");
 
         char sub1[22];
         snprintf(sub1, sizeof(sub1), "NF %.0f / Sq %ddB", _snapEnv.noiseFloorDbm, _snapEnv.squelchDbm);
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(120, 49);
         _canvas.print(sub1);
 
@@ -1325,13 +1255,13 @@ void MinimalUI::drawSpatialPage(uint32_t nowMs) {
         _canvas.setCursor(120, 61);
         _canvas.print(sub2);
 
-        _canvas.setTextColor(rgb(96, 165, 250));
+        _canvas.setTextColor(UiTheme::kSkyBlue);
         _canvas.setCursor(120, 75);
         _canvas.print("Premi H: Manuale");
     }
 
     // Mini 32-bin live spectrum strip (y: 97..119)
-    _canvas.drawFastHLine(120, 119, 98, rgb(28, 38, 52));
+    _canvas.drawFastHLine(120, 119, 98, rgb565(28, 38, 52));
     uint16_t spCol = domainColor(_snapFilt.activeDomain);
     for (int i = 0; i < 32; ++i) {
         int h = (_snapEnv.spectrumBins[i] * 21) / 100;
@@ -1347,17 +1277,17 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
     uint16_t accent = domainColor(_snapFilt.activeDomain);
 
     // Upper Spectrum Box (y: 28..60, height=33)
-    _canvas.fillRoundRect(4, 28, 232, 33, 3, rgb(12, 17, 24));
-    _canvas.drawRoundRect(4, 28, 232, 33, 3, rgb(26, 36, 50));
+    _canvas.fillRoundRect(4, 28, 232, 33, 3, UiTheme::kBgCard);
+    _canvas.drawRoundRect(4, 28, 232, 33, 3, UiTheme::kBorderCard);
 
-    _canvas.setTextColor(rgb(130, 146, 166));
+    _canvas.setTextColor(rgb565(130, 146, 166));
     _canvas.setCursor(8, 30);
     if (_snapMods.rearCapOnline &&
         (_snapFilt.activeDomain == SignalDomain::SUB_GHZ || _snapFilt.activeDomain == SignalDomain::ALL)) {
         char spHdr[26];
         snprintf(spHdr, sizeof(spHdr), "SubG %.2fM NF%.0f", _snapFilt.subGhzFreqMHz, _snapEnv.noiseFloorDbm);
         _canvas.print(spHdr);
-        _canvas.setTextColor(_snapFilt.subGhzSweepMode ? rgb(52, 211, 153) : rgb(251, 191, 36));
+        _canvas.setTextColor(_snapFilt.subGhzSweepMode ? UiTheme::kEmerald : UiTheme::kGold);
         _canvas.setCursor(192, 30);
         _canvas.print(_snapFilt.subGhzSweepMode ? "SWEEP" : "FISSO");
     } else if (_snapFilt.activeDomain == SignalDomain::ACOUSTIC) {
@@ -1372,7 +1302,7 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
         _canvas.print(wfHdr);
         char sqHdr[10];
         snprintf(sqHdr, sizeof(sqHdr), "Sq%d", _snapEnv.squelchDbm);
-        _canvas.setTextColor(rgb(52, 211, 153));
+        _canvas.setTextColor(UiTheme::kEmerald);
         _canvas.setCursor(198, 30);
         _canvas.print(sqHdr);
     }
@@ -1380,7 +1310,7 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
     int sqAmp = constrain((static_cast<int>(_snapEnv.squelchDbm) + 104) * 100 / 64, 6, 92);
     int sqY   = 59 - (sqAmp * 19) / 100;
     for (int x = 10; x < 230; x += 6) {
-        _canvas.drawFastHLine(x, sqY, 3, rgb(58, 82, 110));
+        _canvas.drawFastHLine(x, sqY, 3, rgb565(58, 82, 110));
     }
 
     for (int i = 0; i < 32; ++i) {
@@ -1392,19 +1322,19 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
         int ph = (_peakBins[i] * 19) / 100;
         int bx = 10 + i * 7;
         if (bh > 0) _canvas.fillRect(bx, 59 - bh, 5, bh, accent);
-        if (ph > 0) _canvas.drawFastHLine(bx, 59 - ph, 5, rgb(226, 232, 240));
+        if (ph > 0) _canvas.drawFastHLine(bx, 59 - ph, 5, UiTheme::kTextPlatinum);
     }
 
     // Middle 8 Scrollable Parameters (2 cols x 3 visible rows, y: 63..107)
     char v[8][12];
-    snprintf(v[0], sizeof(v[0]), "%s", domainShortName(_snapFilt.activeDomain));
+    snprintf(v[0], sizeof(v[0]), "%s", SpectrumNames::domainShort(_snapFilt.activeDomain));
     if (_snapFilt.autoSquelch) snprintf(v[1], sizeof(v[1]), "AUTO+%d", _snapFilt.squelchMarginDb);
     else                       snprintf(v[1], sizeof(v[1]), "%ddBm",   _snapFilt.rssiThresholdDbm);
 
     if (_snapFilt.wifiChannelFilter == 0) snprintf(v[2], sizeof(v[2]), "HOP1-13");
     else                                  snprintf(v[2], sizeof(v[2]), "LOCK %u", _snapFilt.wifiChannelFilter);
 
-    snprintf(v[3], sizeof(v[3]), "%s", wifiModeName(_snapMods.wifiMode));
+    snprintf(v[3], sizeof(v[3]), "%s", SpectrumNames::wifiMode(_snapMods.wifiMode));
 
     const char* pNames[] = {"315.0M", "433.9M", "868.4M", "915.0M"};
     if (_snapMods.rearCapOnline) {
@@ -1431,22 +1361,22 @@ void MinimalUI::drawSpectrumPage(uint32_t /*nowMs*/) {
             bool dimmed = ((idx == 4 || idx == 5) && !_snapMods.rearCapOnline);
 
             if (sel) {
-                _canvas.fillRoundRect(x, y, 112, 14, 2, rgb(22, 32, 46));
+                _canvas.fillRoundRect(x, y, 112, 14, 2, UiTheme::kBgTabActive);
                 _canvas.drawRoundRect(x, y, 112, 14, 2, accent);
             }
-            _canvas.setTextColor(rgb(112, 128, 148));
+            _canvas.setTextColor(UiTheme::kTextDim);
             _canvas.setCursor(x + 4, y + 3);
             _canvas.print(labels[idx]);
 
-            uint16_t valCol = dimmed ? rgb(75, 88, 106) : (sel ? rgb(248, 250, 252) : accent);
+            uint16_t valCol = dimmed ? rgb565(75, 88, 106) : (sel ? UiTheme::kTextBright : accent);
             _canvas.setTextColor(valCol);
             _canvas.setCursor(x + 54, y + 3);
             _canvas.print(v[idx]);
         }
     }
 
-    _canvas.drawFastVLine(236, 64, 42, rgb(24, 34, 48));
-    _canvas.fillRect(235, startRow == 0 ? 64 : 78, 3, 28, rgb(96, 165, 250));
+    _canvas.drawFastVLine(236, 64, 42, UiTheme::kBorderSubtle);
+    _canvas.fillRect(235, startRow == 0 ? 64 : 78, 3, 28, UiTheme::kSkyBlue);
 
     // Self-Explanatory Contextual Description Strip (y: 109..120)
     char descBuf[48] = {0};
@@ -1484,13 +1414,14 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
         const char* port;
         bool        enabled;
         bool        hwOnline;
+        bool        hasError;
         const char* statusText;
     };
 
     const char* capStatus = (_snapMods.rearCap == RearCapMode::CAP_CC1101_U219)   ? "CC1101+NFC" :
                             (_snapMods.rearCap == RearCapMode::CAP_LORA1262_U214) ? "SX1262+GPS" : "NESSUNO";
 
-    const char* wifiRight = !_snapMods.wifi24gEnabled ? "SPENTO" : wifiModeName(_snapMods.wifiMode);
+    const char* wifiRight = !_snapMods.wifi24gEnabled ? "SPENTO" : SpectrumNames::wifiMode(_snapMods.wifiMode);
 
     const char* micRight  = !_snapMods.micOnline         ? "ASSENTE" :
                             _snapMods.audioClickEnabled  ? "USO SPK" :
@@ -1520,7 +1451,9 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
                                  _snapMods.uvModel == UvSensorModel::VEML6075_I2C ? "VEML60" : "GUVA G1");
 
     char sdRight[14];
-    if (!_snapMods.sdCardOnline) {
+    if (_snapMods.sdCardError) {
+        snprintf(sdRight, sizeof(sdRight), "ERRORE SD");
+    } else if (!_snapMods.sdCardOnline) {
         snprintf(sdRight, sizeof(sdRight), "ASSENTE");
     } else if (!_snapMods.sdLoggingEnabled) {
         snprintf(sdRight, sizeof(sdRight), "PAUSA SD");
@@ -1528,109 +1461,141 @@ void MinimalUI::drawModulesPage(uint32_t /*nowMs*/) {
         snprintf(sdRight, sizeof(sdRight), "SD #%04u", static_cast<unsigned>(_snapEnv.sdSessionId % 10000u));
     }
 
-    constexpr int TOTAL = 14;
+    constexpr int TOTAL = static_cast<int>(ModuleId::COUNT);
     Row rows[TOTAL] = {
-        {"Slot Cap EXT",   "EXT 14P",  _snapMods.rearCap != RearCapMode::NONE, _snapMods.rearCapOnline || _snapMods.nfcOnline, capStatus},
-        {"Wi-Fi 2.4 GHz",  "Core 0",   _snapMods.wifi24gEnabled,    true,                  wifiRight},
-        {"BLE 5.0 Async",  "NimBLE",   _snapMods.ble24gEnabled,     true,                  _snapMods.ble24gEnabled ? "ATTIVO" : "SPENTO"},
-        {"Microfono MEMS", "ES8311",   _snapMods.acousticMicEnabled && !_snapMods.audioClickEnabled, _snapMods.micOnline, micRight},
-        {"Bussola 3D IMU", "BMI270",   _snapMods.imuCompassEnabled, _snapMods.imuOnline,   !_snapMods.imuOnline ? "ASSENTE" : (_snapMods.imuCompassEnabled ? "3D OK" : "SPENTA")},
-        {"Radio Sub-GHz",  "SPI G5",   _snapMods.subGhzEnabled,     _snapMods.rearCapOnline, !_snapMods.rearCapOnline ? "ASSENTE" : (_snapMods.subGhzEnabled ? "ATTIVO" : "SPENTO")},
-        {"NFC 13.56 MHz",  "ST25 G6",  _snapMods.nfc13mEnabled,     _snapMods.nfcOnline,   nfcRight},
-        {"GNSS Satelliti", "UART G15", _snapMods.gnssEnabled,       _snapMods.gnssOnline,  gnssRight},
-        {"Radar 24 GHz",   "LD2410",   _snapMods.extMw24gEnabled,   _snapMods.extMw24gOnline, !_snapMods.extMw24gEnabled ? (_snapMods.extMw24gOnline ? "SPENTO" : "ASSENTE") : (_snapMods.extMw24gOnline ? "ATTIVO" : "ASCOLTO")},
-        {"Unit IR U002",   "G1/G2",    _snapMods.extIrRxEnabled,    _snapMods.extTmosOnline || _snapMods.extTofOnline || _snapMods.extIrUnitOnline, irRight},
-        {"Beacon IR TX",   "G44+G2",   _snapMods.irBeaconTxEnabled, true,                  _snapMods.irBeaconTxEnabled ? "38k ON" : "SPENTO"},
-        {"Sensore UV",     "I2C/G1",   _snapMods.extUvEnabled,      _snapMods.extUvI2cOnline || _snapMods.extUvAnalogEnabled, uvRight},
-        {"Audio Sonar",    "ES8311",   _snapMods.audioClickEnabled, _snapMods.audioOnline, _snapMods.audioClickEnabled ? "ATTIVO" : "MUTO"},
-        {"Logger microSD", "SPI G12",  _snapMods.sdLoggingEnabled,  _snapMods.sdCardOnline, sdRight}
+        {"Slot Cap EXT",   "EXT 14P",  _snapMods.rearCap != RearCapMode::NONE, _snapMods.rearCapOnline || _snapMods.nfcOnline, false, capStatus},
+        {"Wi-Fi 2.4 GHz",  "Core 0",   _snapMods.wifi24gEnabled,    true,                  false, wifiRight},
+        {"BLE 5.0 Async",  "NimBLE",   _snapMods.ble24gEnabled,     true,                  false, _snapMods.ble24gEnabled ? "ATTIVO" : "SPENTO"},
+        {"Microfono MEMS", "ES8311",   _snapMods.acousticMicEnabled && !_snapMods.audioClickEnabled, _snapMods.micOnline, false, micRight},
+        {"Bussola 3D IMU", "BMI270",   _snapMods.imuCompassEnabled, _snapMods.imuOnline,   false, !_snapMods.imuOnline ? "ASSENTE" : (_snapEnv.imuCalibrating ? "TARA..." : (_snapMods.imuCompassEnabled ? "3D OK" : "SPENTA"))},
+        {"Radio Sub-GHz",  "SPI G5",   _snapMods.subGhzEnabled,     _snapMods.rearCapOnline, false, !_snapMods.rearCapOnline ? "ASSENTE" : (_snapMods.subGhzEnabled ? "ATTIVO" : "SPENTO")},
+        {"NFC 13.56 MHz",  "ST25 G6",  _snapMods.nfc13mEnabled,     _snapMods.nfcOnline,   false, nfcRight},
+        {"GNSS Satelliti", "UART G15", _snapMods.gnssEnabled,       _snapMods.gnssOnline,  false, gnssRight},
+        {"Radar 24 GHz",   "LD2410",   _snapMods.extMw24gEnabled,   _snapMods.extMw24gOnline, false, !_snapMods.extMw24gEnabled ? (_snapMods.extMw24gOnline ? "SPENTO" : "ASSENTE") : (_snapMods.extMw24gOnline ? "ATTIVO" : "ASCOLTO")},
+        {"Unit IR U002",   "G1/G2",    _snapMods.extIrRxEnabled,    _snapMods.extTmosOnline || _snapMods.extTofOnline || _snapMods.extIrUnitOnline, false, irRight},
+        {"Beacon IR TX",   "RMT 38k",  _snapMods.irBeaconTxEnabled, true,                  false, _snapMods.irBeaconTxEnabled ? "38k ON" : "SPENTO"},
+        {"Sensore UV",     "I2C/G1",   _snapMods.extUvEnabled,      _snapMods.extUvI2cOnline || _snapMods.extUvAnalogEnabled, false, uvRight},
+        {"Audio Sonar",    "ES8311",   _snapMods.audioClickEnabled, _snapMods.audioOnline, false, _snapMods.audioClickEnabled ? "ATTIVO" : "MUTO"},
+        {"Logger microSD", "SPI G12",  _snapMods.sdLoggingEnabled,  _snapMods.sdCardOnline, _snapMods.sdCardError, sdRight}
     };
 
-    // 5 visible rows (y: 29..104) leaves clean space for contextual hardware info strip at y=109!
     constexpr int VISIBLE = 5;
     int start = _moduleCursor - (VISIBLE / 2);
     if (start < 0) start = 0;
     if (start > TOTAL - VISIBLE) start = TOTAL - VISIBLE;
 
     for (int v = 0; v < VISIBLE; ++v) {
-        int idx = start + v;
-        int y   = 29 + v * 15;
+        int idx  = start + v;
+        int y    = 29 + v * 15;
         bool sel = (idx == _moduleCursor);
 
         if (sel) {
-            _canvas.fillRoundRect(4, y, 228, 14, 2, rgb(18, 28, 42));
-            _canvas.drawRoundRect(4, y, 228, 14, 2, rgb(56, 189, 248));
+            _canvas.fillRoundRect(4, y, 228, 14, 2, UiTheme::kBgRowSel);
+            _canvas.drawRoundRect(4, y, 228, 14, 2, rows[idx].hasError ? UiTheme::kDanger : UiTheme::kCyan);
         }
 
-        uint16_t dotCol = !rows[idx].enabled
-                              ? (rows[idx].hwOnline ? rgb(251, 191, 36) : rgb(62, 74, 92))
-                              : (rows[idx].hwOnline ? rgb(52, 211, 153) : rgb(56, 189, 248));
+        uint16_t dotCol = rows[idx].hasError
+                              ? UiTheme::kDanger
+                              : (!rows[idx].enabled
+                                     ? (rows[idx].hwOnline ? UiTheme::kGold : rgb565(62, 74, 92))
+                                     : (rows[idx].hwOnline ? UiTheme::kEmerald : UiTheme::kCyan));
         _canvas.fillCircle(10, y + 7, 2, dotCol);
 
-        _canvas.setTextColor(sel ? rgb(248, 250, 252) : rgb(203, 213, 225));
+        _canvas.setTextColor(sel ? UiTheme::kTextBright : UiTheme::kTextPrimary);
         _canvas.setCursor(16, y + 3);
         _canvas.print(rows[idx].name);
 
-        _canvas.setTextColor(rgb(96, 112, 132));
+        _canvas.setTextColor(rgb565(96, 112, 132));
         _canvas.setCursor(110, y + 3);
         _canvas.print(rows[idx].port);
 
-        uint16_t stCol = rows[idx].enabled
-                             ? (rows[idx].hwOnline ? rgb(52, 211, 153) : rgb(56, 189, 248))
-                             : rgb(100, 116, 139);
-        if (idx == 0 && _snapMods.rearCap != RearCapMode::NONE) stCol = rgb(56, 189, 248);
+        uint16_t stCol = rows[idx].hasError
+                             ? UiTheme::kDanger
+                             : (rows[idx].enabled
+                                    ? (rows[idx].hwOnline ? UiTheme::kEmerald : UiTheme::kCyan)
+                                    : rgb565(100, 116, 139));
+        if (idx == 0 && _snapMods.rearCap != RearCapMode::NONE) stCol = UiTheme::kCyan;
         _canvas.setTextColor(stCol);
         int stW = static_cast<int>(strlen(rows[idx].statusText)) * 6;
         _canvas.setCursor(228 - stW, y + 3);
         _canvas.print(rows[idx].statusText);
     }
 
-    _canvas.drawFastVLine(236, 30, 74, rgb(24, 34, 48));
+    _canvas.drawFastVLine(236, 30, 74, UiTheme::kBorderSubtle);
     int thumbH = max(12, (74 * VISIBLE) / TOTAL);
     int thumbY = 30 + ((74 - thumbH) * start) / (TOTAL - VISIBLE);
-    _canvas.fillRect(235, thumbY, 3, thumbH, rgb(96, 165, 250));
+    _canvas.fillRect(235, thumbY, 3, thumbH, UiTheme::kSkyBlue);
 
-    // Contextual Hardware Info Strip for selected module
+    // Contextual Hardware & System Diagnostics Strip
     char modInfo[56] = {0};
-    switch (_moduleCursor) {
-        case 0: snprintf(modInfo, sizeof(modInfo), "Slot post. 14P: U219 o U214 (A=Auto)"); break;
-        case 1: snprintf(modInfo, sizeof(modInfo), "Sniffer+AP 2.4G con coesist. NimBLE"); break;
-        case 2: snprintf(modInfo, sizeof(modInfo), "NimBLE continuo: BLE, AirTag, Beacon"); break;
-        case 3: snprintf(modInfo, sizeof(modInfo), "ES8311 G46: Audio/Ultrasuoni (no Spk)"); break;
-        case 4: snprintf(modInfo, sizeof(modInfo), "BMI270 3D gravita (Incl.%02dd, Z=Tara)", static_cast<int>(_snapEnv.tiltDeg)); break;
-        case 5: snprintf(modInfo, sizeof(modInfo), "SPI G5: OOK/FSK CC1101 o LoRa SX1262"); break;
-        case 6:
+    switch (static_cast<ModuleId>(_moduleCursor)) {
+        case ModuleId::REAR_CAP:
+            snprintf(modInfo, sizeof(modInfo), "Slot 14P: U219/U214 | Heap %uKB", _snapEnv.freeHeapKb);
+            break;
+        case ModuleId::WIFI_2G4:
+            snprintf(modInfo, sizeof(modInfo), "2.4G Coex | Heap %uK StackC0 %uB",
+                     _snapEnv.freeHeapKb, _snapEnv.core0StackFreeB);
+            break;
+        case ModuleId::BLE_5:
+            snprintf(modInfo, sizeof(modInfo), "NimBLE zero-alloc: AirTag, Beacon");
+            break;
+        case ModuleId::MEMS_MIC:
+            snprintf(modInfo, sizeof(modInfo), "ES8311 G46: Audio/Ultrasuoni (no Spk)");
+            break;
+        case ModuleId::IMU_COMPASS:
+            snprintf(modInfo, sizeof(modInfo), "BMI270 3D gravita (Incl.%02dd, Z=Tara)",
+                     static_cast<int>(_snapEnv.tiltDeg));
+            break;
+        case ModuleId::SUB_GHZ:
+            snprintf(modInfo, sizeof(modInfo), "SPI G5: Sweep pre-settled CC1101/SX12");
+            break;
+        case ModuleId::NFC_13M:
             if (_snapMods.nfcOnline) snprintf(modInfo, sizeof(modInfo), "ST25R3916: ADC=%u Tara=%u +/-%u",
                                               _snapEnv.nfcLiveAmp, _snapMods.nfcBaselineAmp, _snapMods.nfcThresholdDelta);
             else                     snprintf(modInfo, sizeof(modInfo), "ST25R3916 13.56MHz su Cap U219");
             break;
-        case 7: snprintf(modInfo, sizeof(modInfo), "ATGM336H UART1 G15/13 115200 NMEA L1"); break;
-        case 8: snprintf(modInfo, sizeof(modInfo), "HLK-LD2410 Grove G1/2 (no con U214)"); break;
-        case 9: snprintf(modInfo, sizeof(modInfo), "Unit IR U002: G1 RX 38k NEC/SIRC/RC5"); break;
-        case 10: snprintf(modInfo, sizeof(modInfo), "Test 38kHz 940nm su G44 + U002 G2"); break;
-        case 11: snprintf(modInfo, sizeof(modInfo), "Ex_I2C/In_I2C 0x53, 0x10 o GUVA G1"); break;
-        case 12: snprintf(modInfo, sizeof(modInfo), "Click Geiger ES8311 (sospende Mic)"); break;
-        case 13:
-            if (_snapMods.sdCardOnline) {
+        case ModuleId::GNSS_L1:
+            snprintf(modInfo, sizeof(modInfo), "ATGM336H UART1 G15/13 115200 NMEA L1");
+            break;
+        case ModuleId::RADAR_24G:
+            snprintf(modInfo, sizeof(modInfo), "HLK-LD2410 Grove G1/2 (no con U214)");
+            break;
+        case ModuleId::UNIT_IR_U002:
+            snprintf(modInfo, sizeof(modInfo), "Unit IR U002: G1 RX 38k NEC/SIRC/RC5");
+            break;
+        case ModuleId::IR_BEACON_TX:
+            snprintf(modInfo, sizeof(modInfo), "RMT HW 38kHz 940nm su G44 + U002 G2");
+            break;
+        case ModuleId::UV_SENSOR:
+            snprintf(modInfo, sizeof(modInfo), "Ex_I2C/In_I2C 0x53, 0x10 o GUVA G1");
+            break;
+        case ModuleId::AUDIO_SONAR:
+            snprintf(modInfo, sizeof(modInfo), "Sonar + conferme ES8311 (sosp. Mic)");
+            break;
+        case ModuleId::SD_LOGGER:
+            if (_snapMods.sdCardError) {
+                snprintf(modInfo, sizeof(modInfo), "SD rimossa/piena! Reinserisci o premi A");
+            } else if (_snapMods.sdCardOnline) {
                 snprintf(modInfo, sizeof(modInfo), "SESS_%04u: %lu rec, %u sorg. (D=Salva)",
                          static_cast<unsigned>(_snapEnv.sdSessionId % 10000u),
                          static_cast<unsigned long>(_snapEnv.sdLoggedRows),
                          static_cast<unsigned>(_snapEnv.sdUniqueSources));
             } else {
-                snprintf(modInfo, sizeof(modInfo), "FAT32 SPI G12: salva CSV+TXT (D=Dump)");
+                snprintf(modInfo, sizeof(modInfo), "FAT32 SPI G12: auto-retry 30s (D=Dump)");
             }
             break;
+        default: break;
     }
-    drawContextInfoStrip(modInfo, rgb(56, 189, 248));
-    drawBottomHint(";/. Voce INVIO Attiva D Dump H Manuale");
+    drawContextInfoStrip(modInfo, _snapMods.sdCardError && _moduleCursor == 13 ? UiTheme::kDanger : UiTheme::kCyan);
+    drawBottomHint(";/. Voce INVIO Attiva V LCD H Manuale");
 }
 
 void MinimalUI::drawSourcesPage(uint32_t /*nowMs*/) {
     if (_snapCount == 0) {
-        _canvas.setTextColor(rgb(148, 163, 184));
+        _canvas.setTextColor(UiTheme::kTextMuted);
         _canvas.setCursor(42, 58);
         _canvas.print("Nessuna sorgente sopra Sq");
-        _canvas.setTextColor(rgb(96, 112, 132));
+        _canvas.setTextColor(rgb565(96, 112, 132));
         _canvas.setCursor(32, 74);
         _canvas.print("Premi B (Banda) o Q (Squelch)");
         drawBottomHint("B Banda  Q Squelch  W WiFi  H Manuale");
@@ -1652,12 +1617,12 @@ void MinimalUI::drawSourcesPage(uint32_t /*nowMs*/) {
         uint16_t col  = domainColor(s.domain);
 
         if (sel) {
-            _canvas.fillRoundRect(4, y, 228, 14, 2, rgb(18, 28, 42));
-            _canvas.drawRoundRect(4, y, 228, 14, 2, isLocked ? rgb(251, 191, 36) : col);
+            _canvas.fillRoundRect(4, y, 228, 14, 2, UiTheme::kBgRowSel);
+            _canvas.drawRoundRect(4, y, 228, 14, 2, isLocked ? UiTheme::kGold : col);
         }
 
         if (isLocked) {
-            _canvas.fillRect(8, y + 4, 5, 5, rgb(251, 191, 36));
+            _canvas.fillRect(8, y + 4, 5, 5, UiTheme::kGold);
         } else {
             _canvas.fillCircle(10, y + 7, 2, col);
         }
@@ -1665,20 +1630,20 @@ void MinimalUI::drawSourcesPage(uint32_t /*nowMs*/) {
         char lbl[14];
         strncpy(lbl, s.label, 13);
         lbl[13] = '\0';
-        _canvas.setTextColor(isLocked ? rgb(253, 224, 71) : (sel ? rgb(248, 250, 252) : rgb(206, 216, 228)));
+        _canvas.setTextColor(isLocked ? rgb565(253, 224, 71) : (sel ? UiTheme::kTextBright : rgb565(206, 216, 228)));
         _canvas.setCursor(16, y + 3);
         _canvas.print(lbl);
 
         char bnd[10];
         strncpy(bnd, s.bandText, 9);
         bnd[9] = '\0';
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(98, y + 3);
         _canvas.print(bnd);
 
         char dbBuf[8];
         snprintf(dbBuf, sizeof(dbBuf), "%.0fdB", s.strengthDbm);
-        _canvas.setTextColor(rgb(148, 163, 184));
+        _canvas.setTextColor(UiTheme::kTextMuted);
         _canvas.setCursor(156, y + 3);
         _canvas.print(dbBuf);
 
@@ -1691,13 +1656,17 @@ void MinimalUI::drawSourcesPage(uint32_t /*nowMs*/) {
     }
 
     if (_snapCount > VISIBLE) {
-        _canvas.drawFastVLine(236, 30, 88, rgb(24, 34, 48));
+        _canvas.drawFastVLine(236, 30, 88, UiTheme::kBorderSubtle);
         int thumbH = max(14, static_cast<int>((88 * VISIBLE) / _snapCount));
         int thumbY = 30 + static_cast<int>(((88 - thumbH) * start) / (_snapCount - VISIBLE));
-        _canvas.fillRect(235, thumbY, 3, thumbH, rgb(96, 165, 250));
+        _canvas.fillRect(235, thumbY, 3, thumbH, UiTheme::kSkyBlue);
     }
 
-    drawBottomHint(";/. Sel INVIO Scheda L Lock H Manuale");
+    char listHint[42];
+    const char* srt = (_snapFilt.sortMode == SourceSortMode::STRENGTH_DBM) ? "dBm" :
+                      (_snapFilt.sortMode == SourceSortMode::RECENT)       ? "Rec" : "Dist";
+    snprintf(listHint, sizeof(listHint), ";/. Sel INVIO Scheda O:%s L Lock", srt);
+    drawBottomHint(listHint);
 }
 
 // ============================================================================
@@ -1716,8 +1685,8 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
     bool isLocked = (_snapFilt.lockedSourceUid != 0 && sel.uid == _snapFilt.lockedSourceUid);
 
     // Sub-Page Selector Header (y: 14..26)
-    _canvas.fillRect(0, 14, 240, 13, rgb(13, 19, 28));
-    _canvas.drawFastHLine(0, 26, 240, rgb(32, 46, 64));
+    _canvas.fillRect(0, 14, 240, 13, UiTheme::kBgTabBar);
+    _canvas.drawFastHLine(0, 26, 240, rgb565(32, 46, 64));
 
     const char* subTabs[3] = {"1:IDENTITA", "2:POTENZA", "3:SPAZIO"};
     const int   subX[3]    = {2, 68, 130};
@@ -1726,11 +1695,11 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
     for (int i = 0; i < 3; ++i) {
         bool act = (_detailTab == static_cast<uint8_t>(i));
         if (act) {
-            _canvas.fillRect(subX[i], 14, subW[i], 12, rgb(22, 34, 50));
+            _canvas.fillRect(subX[i], 14, subW[i], 12, rgb565(22, 34, 50));
             _canvas.fillRect(subX[i], 25, subW[i], 2, col);
-            _canvas.setTextColor(rgb(248, 250, 252));
+            _canvas.setTextColor(UiTheme::kTextBright);
         } else {
-            _canvas.setTextColor(rgb(108, 124, 144));
+            _canvas.setTextColor(rgb565(108, 124, 144));
         }
         int tx = subX[i] + (subW[i] - static_cast<int>(strlen(subTabs[i])) * 6) / 2;
         _canvas.setCursor(tx, 17);
@@ -1739,7 +1708,7 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
 
     char idxBadge[24];
     snprintf(idxBadge, sizeof(idxBadge), "#%d/%u", _selectedSrcIdx + 1, static_cast<unsigned>(_snapCount));
-    _canvas.setTextColor(rgb(148, 163, 184));
+    _canvas.setTextColor(UiTheme::kTextMuted);
     int ibW = static_cast<int>(strlen(idxBadge)) * 6;
     _canvas.setCursor(236 - ibW, 17);
     _canvas.print(idxBadge);
@@ -1747,48 +1716,45 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
     // --- SUB-PAGE 0: [1:IDENTITA & RF] ---
     if (_detailTab == 0) {
         _canvas.fillCircle(9, 34, 3, col);
-        _canvas.setTextColor(rgb(248, 250, 252));
+        _canvas.setTextColor(UiTheme::kTextBright);
         _canvas.setCursor(16, 30);
         _canvas.print(sel.label);
 
         uint32_t ageMs = (nowMs >= sel.lastSeenMs) ? (nowMs - sel.lastSeenMs) : 0;
         if (ageMs < 1500u) {
-            _canvas.fillRoundRect(204, 29, 32, 10, 2, rgb(20, 83, 45));
-            _canvas.setTextColor(rgb(74, 222, 128));
+            _canvas.fillRoundRect(204, 29, 32, 10, 2, rgb565(20, 83, 45));
+            _canvas.setTextColor(rgb565(74, 222, 128));
             _canvas.setCursor(208, 30);
             _canvas.print("LIVE");
         } else {
             char ageBuf[12];
             snprintf(ageBuf, sizeof(ageBuf), "%.1fs", ageMs * 0.001f);
-            _canvas.setTextColor(rgb(251, 191, 36));
+            _canvas.setTextColor(UiTheme::kGold);
             int aw = static_cast<int>(strlen(ageBuf)) * 6;
             _canvas.setCursor(236 - aw, 30);
             _canvas.print(ageBuf);
         }
 
-        _canvas.drawFastHLine(4, 41, 232, rgb(24, 34, 48));
+        _canvas.drawFastHLine(4, 41, 232, UiTheme::kBorderSubtle);
 
-        // Row 1: Full MAC / Hardware UID
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(6, 45);
         _canvas.print("ID/MAC:");
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(54, 45);
         _canvas.print(sel.addressOrUid[0] ? sel.addressOrUid : "--");
 
-        // Row 2: Domain + Protocol/Subtype
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(6, 57);
         _canvas.print("Protoc:");
         char domProto[28];
         snprintf(domProto, sizeof(domProto), "%s / %s",
-                 domainShortName(sel.domain), sel.protoText[0] ? sel.protoText : "Standard");
+                 SpectrumNames::domainShort(sel.domain), sel.protoText[0] ? sel.protoText : "Standard");
         _canvas.setTextColor(col);
         _canvas.setCursor(54, 57);
         _canvas.print(domProto);
 
-        // Row 3: Exact Frequency / Channel / Wavelength
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(6, 69);
         _canvas.print("Banda:");
         char freqFull[30];
@@ -1799,41 +1765,39 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
         } else {
             snprintf(freqFull, sizeof(freqFull), "%s (%.2f MHz)", sel.bandText, sel.freqOrWave);
         }
-        _canvas.setTextColor(rgb(220, 230, 242));
+        _canvas.setTextColor(rgb565(220, 230, 242));
         _canvas.setCursor(54, 69);
         _canvas.print(freqFull);
 
-        // Row 4: Packet Count & Throughput
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(6, 81);
         _canvas.print("Pacch.:");
         char pktBuf[14];
         snprintf(pktBuf, sizeof(pktBuf), "%lu", static_cast<unsigned long>(sel.packetCount));
-        _canvas.setTextColor(rgb(220, 230, 242));
+        _canvas.setTextColor(rgb565(220, 230, 242));
         _canvas.setCursor(54, 81);
         _canvas.print(pktBuf);
 
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(124, 81);
         _canvas.print("Flusso:");
         char rateBuf[14];
         formatByteRate(sel.byteRatePerSec, rateBuf, sizeof(rateBuf));
-        _canvas.setTextColor(rgb(56, 189, 248));
+        _canvas.setTextColor(UiTheme::kCyan);
         _canvas.setCursor(170, 81);
         _canvas.print(rateBuf);
 
-        // Row 5: Tracking Duration & Distance
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(6, 93);
         _canvas.print("Vista:");
         char durBuf[14];
         uint32_t trackedMs = (nowMs >= sel.firstSeenMs) ? (nowMs - sel.firstSeenMs) : 0;
         formatDuration(trackedMs, durBuf, sizeof(durBuf));
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(54, 93);
         _canvas.print(durBuf);
 
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(124, 93);
         _canvas.print("Dist.:");
         char dBuf[12];
@@ -1842,16 +1806,15 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
         _canvas.setCursor(170, 93);
         _canvas.print(dBuf);
 
-        // Lock Homing & SD Dump Strip
         drawContextInfoStrip(
             isLocked ? "HOMING ATTIVO [L]  |  D: Salva su SD" : "L: Homing/Sonar  |  D: Salva su SD",
-            isLocked ? rgb(251, 191, 36) : col);
+            isLocked ? UiTheme::kGold : col);
     }
     // --- SUB-PAGE 1: [2:POTENZA & TREND SPARKLINE] ---
     else if (_detailTab == 1) {
         char curBig[10];
         snprintf(curBig, sizeof(curBig), "%.0fdB", sel.strengthDbm);
-        _canvas.setTextColor(rgb(248, 250, 252));
+        _canvas.setTextColor(UiTheme::kTextBright);
         _canvas.setTextSize(2);
         _canvas.setCursor(6, 31);
         _canvas.print(curBig);
@@ -1859,7 +1822,7 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
 
         char mmBuf[26];
         snprintf(mmBuf, sizeof(mmBuf), "Max:%.0f  Min:%.0fdBm", sel.peakDbm, sel.minDbm);
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(88, 30);
         _canvas.print(mmBuf);
 
@@ -1870,17 +1833,15 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
         _canvas.setCursor(88, 41);
         _canvas.print(snrBuf);
 
-        // 24-Sample Trend Sparkline Box (y: 52..120)
-        _canvas.fillRoundRect(4, 52, 232, 68, 3, rgb(12, 17, 24));
-        _canvas.drawRoundRect(4, 52, 232, 68, 3, rgb(26, 38, 54));
+        _canvas.fillRoundRect(4, 52, 232, 68, 3, UiTheme::kBgCard);
+        _canvas.drawRoundRect(4, 52, 232, 68, 3, rgb565(26, 38, 54));
 
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(8, 55);
         _canvas.print("Trend 24 camp.");
 
-        // Compute approach / recede trend across history
         const char* trendTxt = "STABILE";
-        uint16_t    trendCol = rgb(148, 163, 184);
+        uint16_t    trendCol = UiTheme::kTextMuted;
         if (sel.historyCount >= 4) {
             int half = sel.historyCount / 2;
             int sumOld = 0, sumNew = 0;
@@ -1889,10 +1850,10 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
             float diffAvg = static_cast<float>(sumNew - sumOld) / static_cast<float>(half);
             if (diffAvg >= 2.2f) {
                 trendTxt = "AVVICIN.+";
-                trendCol = rgb(52, 211, 153);
+                trendCol = UiTheme::kEmerald;
             } else if (diffAvg <= -2.2f) {
                 trendTxt = "ALLONT.-";
-                trendCol = rgb(251, 191, 36);
+                trendCol = UiTheme::kGold;
             }
         }
         _canvas.setTextColor(trendCol);
@@ -1900,14 +1861,12 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
         _canvas.setCursor(232 - tw, 55);
         _canvas.print(trendTxt);
 
-        // Squelch dashed reference inside sparkline box (range -105 .. -25 dBm -> 50 px height)
         int sqH = constrain((static_cast<int>(_snapEnv.squelchDbm) + 105) * 50 / 80, 4, 48);
         int sqY = 117 - sqH;
         for (int x = 10; x < 228; x += 6) {
-            _canvas.drawFastHLine(x, sqY, 3, rgb(52, 74, 100));
+            _canvas.drawFastHLine(x, sqY, 3, rgb565(52, 74, 100));
         }
 
-        // Draw up to 24 right-aligned bars (newest on the right at slot 23)
         int offsetSlots = static_cast<int>(SignalSource::HISTORY_LEN) - static_cast<int>(sel.historyCount);
         for (uint8_t i = 0; i < sel.historyCount; ++i) {
             int slot = offsetSlots + i;
@@ -1915,35 +1874,35 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
             int bh = constrain((static_cast<int>(db) + 105) * 50 / 80, 3, 50);
             int bx = 12 + slot * 9;
             bool isRecent = (i + 3 >= sel.historyCount);
-            uint16_t barCol = isRecent ? col : rgb(34, 82, 112);
+            uint16_t barCol = isRecent ? col : rgb565(34, 82, 112);
             _canvas.fillRect(bx, 117 - bh, 6, bh, barCol);
-            _canvas.drawFastHLine(bx, 117 - bh, 6, rgb(235, 242, 250));
+            _canvas.drawFastHLine(bx, 117 - bh, 6, rgb565(235, 242, 250));
         }
     }
     // --- SUB-PAGE 2: [3:SPAZIO & LOBO 16 SETTORI] ---
     else {
         drawPolarLobeWidget(54, 74, 41, sel, nowMs, true);
-        _canvas.drawFastVLine(109, 28, 93, rgb(24, 34, 48));
+        _canvas.drawFastVLine(109, 28, 93, UiTheme::kBorderSubtle);
 
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(114, 29);
         _canvas.print("Distanza");
 
         if (isLocked) {
-            _canvas.fillRoundRect(180, 28, 54, 11, 2, rgb(251, 191, 36));
-            _canvas.setTextColor(rgb(10, 14, 20));
+            _canvas.fillRoundRect(180, 28, 54, 11, 2, UiTheme::kGold);
+            _canvas.setTextColor(rgb565(10, 14, 20));
             _canvas.setCursor(184, 29);
             _canvas.print("LOCK ON");
         } else {
-            _canvas.drawRoundRect(180, 28, 54, 11, 2, rgb(64, 82, 106));
-            _canvas.setTextColor(rgb(148, 163, 184));
+            _canvas.drawRoundRect(180, 28, 54, 11, 2, rgb565(64, 82, 106));
+            _canvas.setTextColor(UiTheme::kTextMuted);
             _canvas.setCursor(186, 29);
             _canvas.print("L:Lock");
         }
 
         char distBuf[12];
         formatDistance(sel.distanceM, distBuf, sizeof(distBuf));
-        _canvas.setTextColor(rgb(248, 250, 252));
+        _canvas.setTextColor(UiTheme::kTextBright);
         _canvas.setTextSize(2);
         _canvas.setCursor(114, 41);
         _canvas.print(distBuf);
@@ -1957,14 +1916,14 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
 
         char azBuf[22];
         snprintf(azBuf, sizeof(azBuf), "Azimut:  %03d deg", static_cast<int>(roundf(sel.bearingDeg)) % 360);
-        _canvas.setTextColor(rgb(203, 213, 225));
+        _canvas.setTextColor(UiTheme::kTextPrimary);
         _canvas.setCursor(114, 61);
         _canvas.print(azBuf);
 
         char hdgBuf[22];
         snprintf(hdgBuf, sizeof(hdgBuf), "Buss:%03dd Inc:%02dd",
                  static_cast<int>(_snapEnv.headingDeg), static_cast<int>(_snapEnv.tiltDeg));
-        _canvas.setTextColor(rgb(138, 154, 174));
+        _canvas.setTextColor(rgb565(138, 154, 174));
         _canvas.setCursor(114, 73);
         _canvas.print(hdgBuf);
 
@@ -1974,15 +1933,15 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
         }
         char lobBuf[22];
         snprintf(lobBuf, sizeof(lobBuf), "Lobo:%u%% (%d/16)", sel.lobeConfidence, visited);
-        _canvas.setTextColor(rgb(96, 165, 250));
+        _canvas.setTextColor(UiTheme::kSkyBlue);
         _canvas.setCursor(114, 85);
         _canvas.print(lobBuf);
 
-        _canvas.fillRect(114, 97, 120, 4, rgb(22, 30, 42));
+        _canvas.fillRect(114, 97, 120, 4, rgb565(22, 30, 42));
         int lw = (static_cast<int>(sel.lobeConfidence) * 120) / 100;
-        _canvas.fillRect(114, 97, lw, 4, isLocked ? rgb(251, 191, 36) : col);
+        _canvas.fillRect(114, 97, lw, 4, isLocked ? UiTheme::kGold : col);
 
-        _canvas.setTextColor(rgb(112, 128, 148));
+        _canvas.setTextColor(UiTheme::kTextDim);
         _canvas.setCursor(114, 108);
         _canvas.print(visited < 6 ? "Ruota 360d x lobo" : "Lobo direz. pronto");
     }
@@ -1995,94 +1954,91 @@ void MinimalUI::drawSourceDetailPage(uint32_t nowMs) {
 // ============================================================================
 
 void MinimalUI::drawHelpOverlay() {
-    _canvas.fillSprite(rgb(8, 11, 17));
+    _canvas.fillSprite(UiTheme::kBgHelp);
 
-    // Top Header (y: 0..13): "MANUALE" + full chapter title + "H Esci"
-    _canvas.fillRect(0, 0, 240, 14, rgb(12, 20, 32));
-    _canvas.setTextColor(rgb(56, 189, 248));
+    _canvas.fillRect(0, 0, 240, 14, rgb565(12, 20, 32));
+    _canvas.setTextColor(UiTheme::kCyan);
     _canvas.setCursor(5, 3);
     _canvas.print("MANUALE");
 
-    _canvas.setTextColor(rgb(226, 232, 240));
+    _canvas.setTextColor(UiTheme::kTextPlatinum);
     _canvas.setCursor(56, 3);
-    _canvas.print(kManualChapters[_helpChapter].fullTitle);
+    _canvas.print(ManualContent::kManualChapters[_helpChapter].fullTitle);
 
-    _canvas.fillRoundRect(190, 2, 46, 10, 2, rgb(28, 42, 60));
-    _canvas.setTextColor(rgb(125, 211, 252));
+    _canvas.fillRoundRect(190, 2, 46, 10, 2, rgb565(28, 42, 60));
+    _canvas.setTextColor(UiTheme::kSkyLight);
     _canvas.setCursor(194, 3);
     _canvas.print("H Esci");
 
     // 5-Chapter Tab Bar (y: 14..26)
-    _canvas.fillRect(0, 14, 240, 13, rgb(14, 22, 34));
-    _canvas.drawFastHLine(0, 26, 240, rgb(36, 52, 74));
+    _canvas.fillRect(0, 14, 240, 13, rgb565(14, 22, 34));
+    _canvas.drawFastHLine(0, 26, 240, UiTheme::kBorderSplash);
 
     const int cx[5] = {2, 50, 96, 142, 188};
     const int cw[5] = {46, 44, 44, 44, 46};
     for (int c = 0; c < 5; ++c) {
         bool act = (_helpChapter == static_cast<uint8_t>(c));
         if (act) {
-            _canvas.fillRect(cx[c], 14, cw[c], 12, rgb(24, 38, 56));
-            _canvas.fillRect(cx[c], 25, cw[c], 2, rgb(56, 189, 248));
-            _canvas.setTextColor(rgb(248, 250, 252));
+            _canvas.fillRect(cx[c], 14, cw[c], 12, rgb565(24, 38, 56));
+            _canvas.fillRect(cx[c], 25, cw[c], 2, UiTheme::kCyan);
+            _canvas.setTextColor(UiTheme::kTextBright);
         } else {
-            _canvas.setTextColor(rgb(108, 124, 144));
+            _canvas.setTextColor(rgb565(108, 124, 144));
         }
-        int tx = cx[c] + (cw[c] - static_cast<int>(strlen(kManualChapters[c].tabTitle)) * 6) / 2;
+        int tx = cx[c] + (cw[c] - static_cast<int>(strlen(ManualContent::kManualChapters[c].tabTitle)) * 6) / 2;
         _canvas.setCursor(tx, 17);
-        _canvas.print(kManualChapters[c].tabTitle);
+        _canvas.print(ManualContent::kManualChapters[c].tabTitle);
     }
 
     // Chapter Content Rows (7 visible rows, y: 29..119)
-    const ManualChapter& chap = kManualChapters[_helpChapter];
+    const auto& chap = ManualContent::kManualChapters[_helpChapter];
     constexpr int VISIBLE = 7;
     int maxScroll = max(0, chap.count - VISIBLE);
     int start     = constrain(_helpScroll, 0, maxScroll);
 
     auto toneCol = [](uint8_t t) -> uint16_t {
         switch (t) {
-            case 0: return rgb(56, 189, 248);  // Cyan
-            case 1: return rgb(52, 211, 153);  // Emerald
-            case 2: return rgb(251, 191, 36);  // Amber
-            case 3: return rgb(192, 132, 252); // Violet
-            case 4: return rgb(45, 212, 191);  // Mint
-            case 5: return rgb(244, 114, 182); // Rose
-            default: return rgb(125, 211, 252);
+            case 0: return UiTheme::kCyan;
+            case 1: return UiTheme::kEmerald;
+            case 2: return UiTheme::kGold;
+            case 3: return UiTheme::kViolet;
+            case 4: return UiTheme::kMint;
+            case 5: return UiTheme::kRose;
+            default: return UiTheme::kSkyLight;
         }
     };
 
     for (int v = 0; v < VISIBLE && (start + v) < chap.count; ++v) {
-        const ManualRow& row = chap.rows[start + v];
+        const auto& row = chap.rows[start + v];
         int y = 29 + v * 13;
 
         if (row.tone == 6) {
-            // Section divider header
-            _canvas.fillRect(4, y, 228, 11, rgb(16, 26, 40));
-            _canvas.setTextColor(rgb(125, 211, 252));
+            _canvas.fillRect(4, y, 228, 11, rgb565(16, 26, 40));
+            _canvas.setTextColor(UiTheme::kSkyLight);
             _canvas.setCursor(7, y + 2);
             _canvas.print(row.tag);
-            _canvas.setTextColor(rgb(165, 182, 204));
+            _canvas.setTextColor(rgb565(165, 182, 204));
             _canvas.setCursor(74, y + 2);
             _canvas.print(row.text);
         } else {
             uint16_t tc = toneCol(row.tone);
-            _canvas.fillRoundRect(4, y, 66, 11, 2, rgb(16, 25, 38));
+            _canvas.fillRoundRect(4, y, 66, 11, 2, rgb565(16, 25, 38));
             _canvas.drawRoundRect(4, y, 66, 11, 2, tc);
             _canvas.setTextColor(tc);
             int kw = static_cast<int>(strlen(row.tag)) * 6;
             _canvas.setCursor(4 + max(2, (66 - kw) / 2), y + 2);
             _canvas.print(row.tag);
 
-            _canvas.setTextColor(rgb(220, 230, 242));
+            _canvas.setTextColor(rgb565(220, 230, 242));
             _canvas.setCursor(74, y + 2);
             _canvas.print(row.text);
         }
     }
 
-    // Right scrollbar (x=236)
-    _canvas.drawFastVLine(236, 29, 90, rgb(24, 34, 48));
+    _canvas.drawFastVLine(236, 29, 90, UiTheme::kBorderSubtle);
     int thumbH = max(14, (90 * VISIBLE) / max(chap.count, VISIBLE));
     int thumbY = (maxScroll > 0) ? (29 + ((90 - thumbH) * start) / maxScroll) : 29;
-    _canvas.fillRect(235, thumbY, 3, thumbH, rgb(56, 189, 248));
+    _canvas.fillRect(235, thumbY, 3, thumbH, UiTheme::kCyan);
 
     drawBottomHint(", / Capitolo  ;/. Scorri  H Chiudi");
     _canvas.pushSprite(0, 0);
@@ -2091,6 +2047,19 @@ void MinimalUI::drawHelpOverlay() {
 void MinimalUI::render(uint32_t nowMs) {
     refreshSnapshot();
 
+    if (_sensors.consumeCriticalBatteryAlert()) {
+        showToast("BATTERIA <=8%: Backup SD!", UiTheme::kDanger, 2600);
+    }
+
+    bool imuOk = false;
+    if (_sensors.consumeImuCalibResult(imuOk)) {
+        if (imuOk) {
+            showToast("Taratura IMU 3D completata", UiTheme::kEmerald, 1450);
+        } else {
+            showToast("Movimento: tieni fermo e premi Z", UiTheme::kGold, 1800);
+        }
+    }
+
     bool dumpOk = false;
     uint16_t sessId = 0, uniqCnt = 0;
     if (_sensors.consumeSdDumpResult(dumpOk, sessId, uniqCnt)) {
@@ -2098,9 +2067,9 @@ void MinimalUI::render(uint32_t nowMs) {
             char msg[34];
             snprintf(msg, sizeof(msg), "Salvato SD #%04u (%u sorg.)",
                      static_cast<unsigned>(sessId % 10000u), static_cast<unsigned>(uniqCnt));
-            showToast(msg, rgb(52, 211, 153), 1750);
+            showToast(msg, UiTheme::kEmerald, 1750);
         } else {
-            showToast("Scheda microSD non rilevata", rgb(248, 113, 113), 1750);
+            showToast("Errore o microSD assente/piena", UiTheme::kDanger, 1850);
         }
     }
 
@@ -2109,7 +2078,7 @@ void MinimalUI::render(uint32_t nowMs) {
         return;
     }
 
-    _canvas.fillSprite(rgb(8, 10, 15));
+    _canvas.fillSprite(UiTheme::kBgCanvas);
     drawTopBar(nowMs);
 
     if (_detailOpen) {

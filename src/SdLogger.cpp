@@ -1,5 +1,4 @@
 #include "SdLogger.h"
-#include <FS.h>
 #include <SD.h>
 #include <SPI.h>
 #include <math.h>
@@ -7,62 +6,22 @@
 #include <string.h>
 
 void SdLogger::prepareSpiForSd() const {
-    // Deselect Rear Cap radios (CC1101 / SX1262 on G5) and NFC ST25R3916 (G6) before touching SD (G12)
-    pinMode(AdvPins::EXT_PIN13_G5, OUTPUT);
-    digitalWrite(AdvPins::EXT_PIN13_G5, HIGH);
-    pinMode(AdvPins::EXT_PIN5_G6, OUTPUT);
-    digitalWrite(AdvPins::EXT_PIN5_G6, HIGH);
-    pinMode(AdvPins::SD_CS_PIN, OUTPUT);
-    digitalWrite(AdvPins::SD_CS_PIN, HIGH);
+    AdvPins::deselectAllSharedSpiCs();
 }
 
 void SdLogger::releaseSpiAfterSd() const {
     // Force SD_CS HIGH and clock 8 dummy SCK cycles so microSD releases MISO (G39) to High-Z
-    digitalWrite(AdvPins::SD_CS_PIN, HIGH);
-    digitalWrite(AdvPins::EXT_PIN13_G5, HIGH);
-    digitalWrite(AdvPins::EXT_PIN5_G6, HIGH);
+    AdvPins::deselectAllSharedSpiCs();
     SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
     SPI.transfer(0xFF);
     SPI.endTransaction();
 }
 
-const char* SdLogger::domainTag(SignalDomain d) {
-    switch (d) {
-        case SignalDomain::NFC_HF:      return "NFC";
-        case SignalDomain::SUB_GHZ:     return "SUBG";
-        case SignalDomain::GNSS_L1:     return "GNSS";
-        case SignalDomain::MW_2G4:      return "2.4G";
-        case SignalDomain::MW_24G:      return "24G";
-        case SignalDomain::INFRARED:    return "IR";
-        case SignalDomain::ULTRAVIOLET: return "UV";
-        case SignalDomain::ACOUSTIC:    return "ACUST";
-        default:                        return "TUTTE";
-    }
-}
-
-const char* SdLogger::domainFullTitle(SignalDomain d) {
-    switch (d) {
-        case SignalDomain::MW_2G4:      return "MICROONDE 2.4 GHz (Wi-Fi 802.11 & BLE 5.0)";
-        case SignalDomain::SUB_GHZ:     return "RADIO SUB-1 GHz (CC1101 / SX1262 LoRa)";
-        case SignalDomain::NFC_HF:      return "CAMPO MAGNETICO HF 13.56 MHz (NFC / RFID)";
-        case SignalDomain::GNSS_L1:     return "SATELLITI GNSS L1 1575.42 MHz";
-        case SignalDomain::MW_24G:      return "RADAR FMCW 24 GHz (HLK-LD2410)";
-        case SignalDomain::INFRARED:    return "OTTICO INFRAROSSO (Unit IR U002 940nm / ToF / TMOS)";
-        case SignalDomain::ULTRAVIOLET: return "ULTRAVIOLETTO UVA/UVB";
-        case SignalDomain::ACOUSTIC:    return "ACUSTICO & ULTRASUONI MEMS (ES8311)";
-        default:                        return "ALTRO";
-    }
-}
-
-const char* SdLogger::envName(EnvironmentProfile p) {
-    switch (p) {
-        case EnvironmentProfile::QUIET_CHAMBER: return "QUIETO";
-        case EnvironmentProfile::INDOOR_HOME:   return "INTERNO";
-        case EnvironmentProfile::DENSE_OFFICE:  return "DENSO";
-        case EnvironmentProfile::INDUSTRIAL_RF: return "ALTA-RF";
-        case EnvironmentProfile::OUTDOOR_SOLAR: return "ESTERNO";
-        default:                                return "ATTIVO";
-    }
+bool SdLogger::hasSufficientSpace() const {
+    uint64_t total = SD.totalBytes();
+    if (total == 0ULL) return true;
+    uint64_t used = SD.usedBytes();
+    return (total > used) && ((total - used) >= MIN_FREE_BYTES);
 }
 
 void SdLogger::formatSessionHMS(uint32_t elapsedMs, char* out, size_t outLen) {
@@ -90,11 +49,49 @@ void SdLogger::sanitizeCsvField(const char* in, char* out, size_t outLen) {
     out[j] = '\0';
 }
 
+bool SdLogger::writeTimelineRow(fs::File& tf, const char* eventTag, const SignalSource& src,
+                                const EnvironmentState& env, uint32_t nowMs) const {
+    char sessT[16], nameClean[24], addrClean[24], protoClean[20], bandClean[20];
+    uint32_t elapsed = (nowMs >= _sessionStartMs) ? (nowMs - _sessionStartMs) : 0;
+    formatSessionHMS(elapsed, sessT, sizeof(sessT));
+    sanitizeCsvField(src.label,        nameClean,  sizeof(nameClean));
+    sanitizeCsvField(src.addressOrUid, addrClean,  sizeof(addrClean));
+    sanitizeCsvField(src.protoText,    protoClean, sizeof(protoClean));
+    sanitizeCsvField(src.bandText,     bandClean,  sizeof(bandClean));
+
+    const char* utcStr = (env.gnssTimeValid && env.gnssUtc[0]) ? env.gnssUtc : "--";
+    int snrDb = static_cast<int>(roundf(src.strengthDbm - env.noiseFloorDbm));
+
+    char latBuf[16] = "--", lonBuf[16] = "--";
+    if (env.gnssFix) {
+        snprintf(latBuf, sizeof(latBuf), "%.6f", env.gnssLat);
+        snprintf(lonBuf, sizeof(lonBuf), "%.6f", env.gnssLon);
+    }
+
+    char line[280];
+    snprintf(line, sizeof(line),
+             "%s,%s,%s,%s,%s,%s,%s,%s,%.1f,%.1f,%.1f,%d,%.2f,%.0f,%u,%lu,%lu,%s,%s,%s",
+             sessT, utcStr, eventTag ? eventTag : "OBS",
+             SpectrumNames::domainShort(src.domain),
+             nameClean[0] ? nameClean : "SRC",
+             addrClean[0] ? addrClean : "--",
+             protoClean[0] ? protoClean : "--",
+             bandClean[0] ? bandClean : "--",
+             src.strengthDbm, src.peakDbm, src.minDbm, snrDb,
+             src.distanceM, src.bearingDeg, static_cast<unsigned>(src.lobeConfidence),
+             static_cast<unsigned long>(src.packetCount),
+             static_cast<unsigned long>(src.byteRatePerSec),
+             SpectrumNames::envProfile(env.profile), latBuf, lonBuf);
+
+    return (tf.println(line) > 0);
+}
+
 bool SdLogger::beginOrRemount(const EnvironmentState& env, const ModuleConfig& /*mods*/) {
     prepareSpiForSd();
 
     if (_online && _sessionOpened) {
-        if (SD.cardType() != CARD_NONE && SD.exists("/AETHER_LOGS")) {
+        if (SD.cardType() != CARD_NONE && SD.exists("/AETHER_LOGS") && hasSufficientSpace()) {
+            _hasError = false;
             releaseSpiAfterSd();
             return true;
         }
@@ -105,13 +102,16 @@ bool SdLogger::beginOrRemount(const EnvironmentState& env, const ModuleConfig& /
     if (!SD.begin(AdvPins::SD_CS_PIN, SPI, 20000000U)) {
         releaseSpiAfterSd();
         _online = false;
+        if (_sessionOpened) _hasError = true;
         return false;
     }
 
-    if (SD.cardType() == CARD_NONE) {
+    if (SD.cardType() == CARD_NONE || !hasSufficientSpace()) {
+        bool spaceErr = (SD.cardType() != CARD_NONE);
         SD.end();
         releaseSpiAfterSd();
-        _online = false;
+        _online   = false;
+        _hasError = spaceErr || _sessionOpened;
         return false;
     }
 
@@ -119,7 +119,8 @@ bool SdLogger::beginOrRemount(const EnvironmentState& env, const ModuleConfig& /
         if (!SD.mkdir("/AETHER_LOGS")) {
             SD.end();
             releaseSpiAfterSd();
-            _online = false;
+            _online   = false;
+            _hasError = true;
             return false;
         }
     }
@@ -174,7 +175,8 @@ bool SdLogger::beginOrRemount(const EnvironmentState& env, const ModuleConfig& /
         if (!tf) {
             SD.end();
             releaseSpiAfterSd();
-            _online = false;
+            _online   = false;
+            _hasError = true;
             return false;
         }
         tf.println("SessionTime,UTC_GNSS,Evento,Dominio,Nome,ID_MAC_Codice,Protocollo,Banda_Freq,"
@@ -190,7 +192,8 @@ bool SdLogger::beginOrRemount(const EnvironmentState& env, const ModuleConfig& /
         _lastWriteMs        = _sessionStartMs;
     }
 
-    _online = true;
+    _online   = true;
+    _hasError = false;
     releaseSpiAfterSd();
     return true;
 }
@@ -307,43 +310,13 @@ bool SdLogger::logEventRow(const char* eventTag, const SignalSource& src,
     prepareSpiForSd();
     File tf = SD.open(_timelinePath, FILE_APPEND);
     if (!tf) {
-        _online = false;
+        _online   = false;
+        _hasError = true;
         releaseSpiAfterSd();
         return false;
     }
 
-    char sessT[16], nameClean[24], addrClean[24], protoClean[20], bandClean[20];
-    uint32_t elapsed = (nowMs >= _sessionStartMs) ? (nowMs - _sessionStartMs) : 0;
-    formatSessionHMS(elapsed, sessT, sizeof(sessT));
-    sanitizeCsvField(src.label,        nameClean,  sizeof(nameClean));
-    sanitizeCsvField(src.addressOrUid, addrClean,  sizeof(addrClean));
-    sanitizeCsvField(src.protoText,    protoClean, sizeof(protoClean));
-    sanitizeCsvField(src.bandText,     bandClean,  sizeof(bandClean));
-
-    const char* utcStr = (env.gnssTimeValid && env.gnssUtc[0]) ? env.gnssUtc : "--";
-    int snrDb = static_cast<int>(roundf(src.strengthDbm - env.noiseFloorDbm));
-
-    char latBuf[16] = "--", lonBuf[16] = "--";
-    if (env.gnssFix) {
-        snprintf(latBuf, sizeof(latBuf), "%.6f", env.gnssLat);
-        snprintf(lonBuf, sizeof(lonBuf), "%.6f", env.gnssLon);
-    }
-
-    char line[280];
-    snprintf(line, sizeof(line),
-             "%s,%s,%s,%s,%s,%s,%s,%s,%.1f,%.1f,%.1f,%d,%.2f,%.0f,%u,%lu,%lu,%s,%s,%s",
-             sessT, utcStr, eventTag ? eventTag : "OBS", domainTag(src.domain),
-             nameClean[0] ? nameClean : "SRC",
-             addrClean[0] ? addrClean : "--",
-             protoClean[0] ? protoClean : "--",
-             bandClean[0] ? bandClean : "--",
-             src.strengthDbm, src.peakDbm, src.minDbm, snrDb,
-             src.distanceM, src.bearingDeg, static_cast<unsigned>(src.lobeConfidence),
-             static_cast<unsigned long>(src.packetCount),
-             static_cast<unsigned long>(src.byteRatePerSec),
-             envName(env.profile), latBuf, lonBuf);
-
-    bool ok = (tf.println(line) > 0);
+    bool ok = writeTimelineRow(tf, eventTag, src, env, nowMs);
     tf.close();
     releaseSpiAfterSd();
 
@@ -351,8 +324,10 @@ bool SdLogger::logEventRow(const char* eventTag, const SignalSource& src,
         ++_loggedRows;
         _lastWriteMs  = nowMs;
         _summaryDirty = true;
+        _hasError     = false;
     } else {
-        _online = false;
+        _online   = false;
+        _hasError = true;
     }
     return ok;
 }
@@ -379,11 +354,18 @@ bool SdLogger::writeSummaryFiles(const EnvironmentState& env, const ModuleConfig
     if (!_online || !_sessionOpened) return false;
 
     prepareSpiForSd();
+    if (!hasSufficientSpace()) {
+        _online   = false;
+        _hasError = true;
+        releaseSpiAfterSd();
+        return false;
+    }
 
     // 1) Write spreadsheet-ready SESS_XXXX_SUMMARY.csv
     File cf = SD.open(_summaryCsvPath, FILE_WRITE);
     if (!cf) {
-        _online = false;
+        _online   = false;
+        _hasError = true;
         releaseSpiAfterSd();
         return false;
     }
@@ -415,7 +397,7 @@ bool SdLogger::writeSummaryFiles(const EnvironmentState& env, const ModuleConfig
         snprintf(row, sizeof(row),
                  "%s,%s,%s,%s,%s,%s,%.2f,%s,%.1f,%.1f,%.1f,%.2f,%.2f,%.0f,%u,%lu,%lu,%s,%s,%s,%s",
                  ce.currentlyActive ? "ATTIVA" : "SCADUTA",
-                 domainTag(ce.domain), nm, ad, pr, bd,
+                 SpectrumNames::domainShort(ce.domain), nm, ad, pr, bd,
                  ce.freqOrWave, unit,
                  ce.lastDbm, ce.peakDbm, ce.minDbm,
                  ce.minDistanceM, ce.lastDistanceM,
@@ -431,7 +413,8 @@ bool SdLogger::writeSummaryFiles(const EnvironmentState& env, const ModuleConfig
     // 2) Write structured, human-readable Italian field report SESS_XXXX_SUMMARY.txt
     File rf = SD.open(_summaryTxtPath, FILE_WRITE);
     if (!rf) {
-        _online = false;
+        _online   = false;
+        _hasError = true;
         releaseSpiAfterSd();
         return false;
     }
@@ -454,7 +437,7 @@ bool SdLogger::writeSummaryFiles(const EnvironmentState& env, const ModuleConfig
         rf.printf(" Coordinate GNSS : Lat %.6f, Lon %.6f (%u sat)\n", env.gnssLat, env.gnssLon, env.gnssSats);
     }
     rf.printf (" Profilo Ambiente: %s | Noise Floor: %.1f dBm | Squelch: %d dBm (%s)\n",
-               envName(env.profile), env.noiseFloorDbm, env.squelchDbm,
+               SpectrumNames::envProfile(env.profile), env.noiseFloorDbm, env.squelchDbm,
                filt.autoSquelch ? "AUTO" : "MANUALE");
     rf.printf (" Hardware Attivo : %s | Unit IR U002 (G1/G2): %s\n",
                capDesc, mods.extIrRxEnabled ? (mods.extIrUnitOnline ? "RILEVATA ATTIVA" : "IN ASCOLTO G1") : "SPENTA");
@@ -477,7 +460,8 @@ bool SdLogger::writeSummaryFiles(const EnvironmentState& env, const ModuleConfig
         if (domCount == 0) continue;
 
         rf.println("------------------------------------------------------------------------------");
-        rf.printf (" [%s] %s (%u sorgenti)\n", domainTag(dom), domainFullTitle(dom), domCount);
+        rf.printf (" [%s] %s (%u sorgenti)\n",
+                   SpectrumNames::domainShort(dom), SpectrumNames::domainFullTitle(dom), domCount);
         rf.println("------------------------------------------------------------------------------");
 
         uint16_t localIdx = 0;
@@ -516,6 +500,7 @@ bool SdLogger::writeSummaryFiles(const EnvironmentState& env, const ModuleConfig
     releaseSpiAfterSd();
 
     _summaryDirty       = false;
+    _hasError           = false;
     _lastSummaryFlushMs = nowMs;
     _lastWriteMs        = nowMs;
     return true;
@@ -532,47 +517,26 @@ void SdLogger::servicePeriodic(const SignalSource liveSources[], size_t maxLive,
         syncLiveFlags(liveSources, maxLive, nowMs);
 
         prepareSpiForSd();
+        if (!hasSufficientSpace()) {
+            _online   = false;
+            _hasError = true;
+            releaseSpiAfterSd();
+            return;
+        }
         File tf = SD.open(_timelinePath, FILE_APPEND);
         if (!tf) {
-            _online = false;
+            _online   = false;
+            _hasError = true;
             releaseSpiAfterSd();
             return;
         }
 
-        char sessT[16];
-        uint32_t elapsed = (nowMs >= _sessionStartMs) ? (nowMs - _sessionStartMs) : 0;
-        formatSessionHMS(elapsed, sessT, sizeof(sessT));
-        const char* utcStr = (env.gnssTimeValid && env.gnssUtc[0]) ? env.gnssUtc : "--";
-
-        char latBuf[16] = "--", lonBuf[16] = "--";
-        if (env.gnssFix) {
-            snprintf(latBuf, sizeof(latBuf), "%.6f", env.gnssLat);
-            snprintf(lonBuf, sizeof(lonBuf), "%.6f", env.gnssLon);
-        }
-
         uint32_t writtenNow = 0;
         for (size_t i = 0; i < maxLive; ++i) {
-            const SignalSource& s = liveSources[i];
-            if (!s.active) continue;
-
-            char nm[24], ad[24], pr[20], bd[20];
-            sanitizeCsvField(s.label,        nm, sizeof(nm));
-            sanitizeCsvField(s.addressOrUid, ad, sizeof(ad));
-            sanitizeCsvField(s.protoText,    pr, sizeof(pr));
-            sanitizeCsvField(s.bandText,     bd, sizeof(bd));
-            int snrDb = static_cast<int>(roundf(s.strengthDbm - env.noiseFloorDbm));
-
-            char line[280];
-            snprintf(line, sizeof(line),
-                     "%s,%s,PERIODIC,%s,%s,%s,%s,%s,%.1f,%.1f,%.1f,%d,%.2f,%.0f,%u,%lu,%lu,%s,%s,%s",
-                     sessT, utcStr, domainTag(s.domain),
-                     nm[0] ? nm : "SRC", ad[0] ? ad : "--", pr[0] ? pr : "--", bd[0] ? bd : "--",
-                     s.strengthDbm, s.peakDbm, s.minDbm, snrDb,
-                     s.distanceM, s.bearingDeg, static_cast<unsigned>(s.lobeConfidence),
-                     static_cast<unsigned long>(s.packetCount),
-                     static_cast<unsigned long>(s.byteRatePerSec),
-                     envName(env.profile), latBuf, lonBuf);
-            if (tf.println(line) > 0) ++writtenNow;
+            if (!liveSources[i].active) continue;
+            if (writeTimelineRow(tf, "PERIODIC", liveSources[i], env, nowMs)) {
+                ++writtenNow;
+            }
         }
         tf.close();
         releaseSpiAfterSd();
@@ -581,6 +545,7 @@ void SdLogger::servicePeriodic(const SignalSource liveSources[], size_t maxLive,
             _loggedRows  += writtenNow;
             _lastWriteMs  = nowMs;
             _summaryDirty = true;
+            _hasError     = false;
         }
     }
 
@@ -594,16 +559,37 @@ void SdLogger::servicePeriodic(const SignalSource liveSources[], size_t maxLive,
 bool SdLogger::flushFullSnapshotNow(const SignalSource liveSources[], size_t maxLive,
                                     const EnvironmentState& env, const ModuleConfig& mods,
                                     const FilterConfig& filt, uint32_t nowMs) {
-    if (!beginOrRemount(env, mods)) return false;
+    if (!beginOrRemount(env, mods)) {
+        _hasError = true;
+        return false;
+    }
 
     syncLiveFlags(liveSources, maxLive, nowMs);
 
-    // Append MANUAL_DUMP rows for all currently active sources
+    // Batch-append MANUAL_DUMP rows for all active sources in a single SD open/close cycle
+    prepareSpiForSd();
+    File tf = SD.open(_timelinePath, FILE_APPEND);
+    if (!tf) {
+        _online   = false;
+        _hasError = true;
+        releaseSpiAfterSd();
+        return false;
+    }
+
+    uint32_t writtenNow = 0;
     for (size_t i = 0; i < maxLive; ++i) {
         if (!liveSources[i].active) continue;
-        ModuleConfig tempMods = mods;
-        tempMods.sdLoggingEnabled = true;
-        logEventRow("MANUAL_DUMP", liveSources[i], env, tempMods, nowMs);
+        if (writeTimelineRow(tf, "MANUAL_DUMP", liveSources[i], env, nowMs)) {
+            ++writtenNow;
+        }
+    }
+    tf.flush();
+    tf.close();
+    releaseSpiAfterSd();
+
+    if (writtenNow > 0) {
+        _loggedRows += writtenNow;
+        _lastWriteMs = nowMs;
     }
 
     return writeSummaryFiles(env, mods, filt, nowMs);

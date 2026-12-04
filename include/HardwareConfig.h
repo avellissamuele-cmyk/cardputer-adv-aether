@@ -42,6 +42,15 @@ constexpr int SPI_MOSI_PIN = 14;
 constexpr int SPI_MISO_PIN = 39;
 constexpr int SD_CS_PIN    = 12;
 
+inline void deselectAllSharedSpiCs() {
+    pinMode(SD_CS_PIN, OUTPUT);
+    digitalWrite(SD_CS_PIN, HIGH);
+    pinMode(5, OUTPUT); // EXT_PIN13_G5: CC1101_CS / LORA_NSS
+    digitalWrite(5, HIGH);
+    pinMode(6, OUTPUT); // EXT_PIN5_G6:  ST25R3916 NFC_CS / LORA_BUSY
+    digitalWrite(6, HIGH);
+}
+
 // --- Host Side Grove HY2.0-4P (PORT.CUSTOM) & M5Stack Unit IR (SKU: U002, 940nm) ---
 // Supports M5Stack Unit IR SKU:U002 (G2 = 940nm TX LED, G1 = 38kHz active-low IRM-3638T RX),
 // M5.Ex_I2C (I2C_NUM_0: SDA=G2, SCL=G1), HLK-LD2410 24GHz Radar (UART1), or GUVA-S12SD (G1).
