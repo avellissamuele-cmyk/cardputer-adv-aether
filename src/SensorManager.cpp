@@ -1,7 +1,13 @@
 #include "SensorManager.h"
+#include "ConfigStore.h"
+#include "IrDecoder.h"
+#include "UiTheme.h"
 #include <M5Cardputer.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <driver/gpio.h>
+#include <driver/rmt.h>
+#include <soc/gpio_struct.h>
 #if __has_include(<esp_coexist.h>)
 #include <esp_coexist.h>
 #define AETHER_HAS_ESP_COEX 1
@@ -20,12 +26,17 @@ SensorManager* g_activeMgr = nullptr;
 portMUX_TYPE   g_rfRingMux = portMUX_INITIALIZER_UNLOCKED;
 portMUX_TYPE   g_irMux     = portMUX_INITIALIZER_UNLOCKED;
 
+// Dedicated ESP32-S3 RMT TX channels (zero conflict with M5GFX LEDC backlight timer 3)
+constexpr uint8_t kRmtChOnboardIrG44 = 0;
+constexpr uint8_t kRmtChGroveIrG2    = 1;
+
 // Interleaved 2.4 GHz hop table prioritizing non-overlapping 1/6/11 evenly
 constexpr uint8_t kWifiHopOrder[13] = {1, 6, 11, 2, 7, 12, 3, 8, 13, 4, 9, 5, 10};
 
 // ============================================================================
-// HIGH-PRECISION MICROSECOND ISR FOR M5STACK UNIT IR (SKU: U002, G1 RX 38kHz)
+// IRAM-SAFE MICROSECOND ISR FOR M5STACK UNIT IR (SKU: U002, G1 RX 38kHz)
 // IRM-3638T output on G1 is ACTIVE-LOW: LOW = 38kHz 940nm MARK, HIGH = SPACE
+// Uses direct GPIO.in register read (safe during SPI Flash/NVS cache-disabled windows)
 // ============================================================================
 constexpr uint8_t MAX_IR_DURATIONS = 100; // Up to 50 [mark, space] pairs (covers 32-bit NEC/Samsung)
 
@@ -41,22 +52,25 @@ volatile bool     g_irFrameReady    = false;
 
 void IRAM_ATTR onIrReceiverChange() {
     uint32_t nowUs = micros();
+    int pinLevel   = static_cast<int>((GPIO.in >> AdvPins::U002_IR_RX_PIN) & 0x1u);
+
+    portENTER_CRITICAL_ISR(&g_irMux);
     if (g_irIgnoreUntilUs != 0 && static_cast<int32_t>(nowUs - g_irIgnoreUntilUs) < 0) {
         g_irLastEdgeUs = nowUs;
+        portEXIT_CRITICAL_ISR(&g_irMux);
         return;
     }
 
-    int pinLevel = digitalRead(AdvPins::U002_IR_RX_PIN);
     uint32_t prevUs = g_irLastEdgeUs;
     uint32_t dtUs   = (prevUs == 0) ? 0u : (nowUs - prevUs);
 
     // Reject sub-carrier / EMI glitches shorter than 130 us
     if (prevUs != 0 && dtUs < 130u) {
+        portEXIT_CRITICAL_ISR(&g_irMux);
         return;
     }
     g_irLastEdgeUs = nowUs;
 
-    portENTER_CRITICAL_ISR(&g_irMux);
     if (pinLevel == LOW) {
         // HIGH -> LOW: Start of 38kHz MARK; dtUs is the preceding SPACE duration
         g_irWindowEdges = g_irWindowEdges + 1u;
@@ -93,10 +107,6 @@ void IRAM_ATTR onIrReceiverChange() {
     portEXIT_CRITICAL_ISR(&g_irMux);
 }
 
-inline bool inUs(uint16_t val, uint16_t lo, uint16_t hi) {
-    return val >= lo && val <= hi;
-}
-
 uint32_t fnv1aBytes(const uint8_t* data, size_t len) {
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < len; ++i) {
@@ -126,6 +136,7 @@ void sanitizeAsciiLabel(const uint8_t* src, size_t srcLen, char* dst, size_t dst
     size_t out = 0;
     for (size_t i = 0; i < srcLen && out + 1 < dstSize; ++i) {
         uint8_t c = src[i];
+        if (c == 0) break;
         if (c >= 32 && c <= 126) {
             dst[out++] = static_cast<char>(c);
         }
@@ -136,16 +147,6 @@ void sanitizeAsciiLabel(const uint8_t* src, size_t srcLen, char* dst, size_t dst
 void formatMac6(const uint8_t* m, char* out, size_t outSize) {
     snprintf(out, outSize, "%02X:%02X:%02X:%02X:%02X:%02X",
              m[0], m[1], m[2], m[3], m[4], m[5]);
-}
-
-void toUpperStr(const char* src, char* dst, size_t dstSize) {
-    if (dstSize == 0) return;
-    size_t i = 0;
-    while (src && src[i] && i + 1 < dstSize) {
-        dst[i] = static_cast<char>(toupper(static_cast<unsigned char>(src[i])));
-        ++i;
-    }
-    dst[i] = '\0';
 }
 
 // Safely normalize ESP32-S3 rx_ctrl.noise_floor (can be 1 dBm or 0.25 dBm bitfield that wraps!)
@@ -184,7 +185,7 @@ void onWifiPromiscuousPacket(void* buf, wifi_promiscuous_pkt_type_t type) {
     uint8_t ch = (rx.channel >= 1 && rx.channel <= 14) ? static_cast<uint8_t>(rx.channel) : 1;
     int8_t  nf = sanitizeEsp32NoiseFloor(static_cast<int>(rx.noise_floor));
 
-    char   macStr[20]   = {0};
+    char macStr[20] = {0};
     formatMac6(ta, macStr, sizeof(macStr));
 
     char   lbl[22]      = {0};
@@ -316,7 +317,7 @@ void onWifiPromiscuousPacket(void* buf, wifi_promiscuous_pkt_type_t type) {
 }
 
 // ============================================================================
-// NIMBLE CONTINUOUS ASYNC BLE 5.0 CALLBACKS
+// ZERO-HEAP NIMBLE ASYNC BLE 5.0 CALLBACKS (Direct Raw AD Payload Parser)
 // ============================================================================
 class AetherNimBleCallbacks : public NimBLEScanCallbacks {
 public:
@@ -325,77 +326,107 @@ public:
 
         int8_t rssi  = dev->getRSSI();
         int8_t ref1m = -53;
-        if (dev->haveTXPower()) {
-            int txp = static_cast<int>(dev->getTXPower());
-            if (txp >= -30 && txp <= 20) {
-                ref1m = static_cast<int8_t>(constrain(txp - 41, -68, -42));
-            }
-        }
 
-        std::string rawAddr = dev->getAddress().toString();
+        //NimBLE stores BLE MAC bytes in inverse little-endian order: val[5]..val[0]
+        const uint8_t* rawVal = dev->getAddress().getVal();
+        if (!rawVal) return;
+        const uint8_t macBytes[6] = {
+            rawVal[5], rawVal[4], rawVal[3], rawVal[2], rawVal[1], rawVal[0]
+        };
         char macStr[20] = {0};
-        toUpperStr(rawAddr.c_str(), macStr, sizeof(macStr));
+        formatMac6(macBytes, macStr, sizeof(macStr));
         uint32_t uid = fnv1aStr(macStr) ^ 0xB1E50000u;
 
         char lbl[22]     = {0};
         char proto[16]   = "BLE 5.0 Adv";
         bool hasRealName = false;
+        bool fullNameSet = false;
 
-        if (dev->haveName()) {
-            std::string nm = dev->getName();
-            sanitizeAsciiLabel(reinterpret_cast<const uint8_t*>(nm.data()), nm.size(), lbl, sizeof(lbl));
-            if (lbl[0] != '\0') hasRealName = true;
-        }
+        // Parse raw BLE AD structures directly from m_payload without std::string heap allocations
+        const std::vector<uint8_t>& payload = dev->getPayload();
+        const uint8_t* ad    = payload.data();
+        const size_t   adLen = payload.size();
+        const char*    tail5 = macStr + 12; // Last 5 chars "EE:FF" of "AA:BB:CC:DD:EE:FF"
 
-        if (dev->haveManufacturerData()) {
-            std::string mfg = dev->getManufacturerData(0);
-            if (mfg.size() >= 2) {
-                uint16_t cid = static_cast<uint8_t>(mfg[0]) |
-                               (static_cast<uint16_t>(static_cast<uint8_t>(mfg[1])) << 8);
-                const char* tail = (strlen(macStr) >= 5) ? (macStr + strlen(macStr) - 5) : macStr;
+        size_t pos = 0;
+        while (pos + 1 < adLen) {
+            uint8_t flen = ad[pos];
+            if (flen == 0 || pos + 1 + flen > adLen) break;
+            uint8_t        adType = ad[pos + 1];
+            const uint8_t* fdata  = ad + pos + 2;
+            size_t         dlen   = flen - 1;
+
+            if ((adType == 0x09 || (adType == 0x08 && !fullNameSet)) && dlen > 0) {
+                char cand[22] = {0};
+                sanitizeAsciiLabel(fdata, dlen, cand, sizeof(cand));
+                if (cand[0] != '\0') {
+                    snprintf(lbl, sizeof(lbl), "%s", cand);
+                    hasRealName = true;
+                    if (adType == 0x09) fullNameSet = true;
+                }
+            } else if (adType == 0x0A && dlen >= 1) {
+                int txp = static_cast<int>(static_cast<int8_t>(fdata[0]));
+                if (txp >= -30 && txp <= 20) {
+                    ref1m = static_cast<int8_t>(constrain(txp - 41, -68, -42));
+                }
+            } else if (adType == 0xFF && dlen >= 2) {
+                uint16_t cid = static_cast<uint16_t>(fdata[0]) |
+                               (static_cast<uint16_t>(fdata[1]) << 8);
                 if (cid == 0x004C) {
-                    uint8_t sub = (mfg.size() >= 3) ? static_cast<uint8_t>(mfg[2]) : 0;
+                    uint8_t sub = (dlen >= 3) ? fdata[2] : 0;
                     if (sub == 0x12) {
                         snprintf(proto, sizeof(proto), "Apple FindMy");
-                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "AIRTAG %.11s", tail); hasRealName = true; }
+                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "AIRTAG %.11s", tail5); hasRealName = true; }
                     } else if (sub == 0x07) {
                         snprintf(proto, sizeof(proto), "Apple AirPods");
-                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "AIRPODS %.11s", tail); hasRealName = true; }
+                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "AIRPODS %.11s", tail5); hasRealName = true; }
                     } else {
                         snprintf(proto, sizeof(proto), "Apple BLE");
-                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "APPLE %.11s", tail); hasRealName = true; }
+                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "APPLE %.11s", tail5); hasRealName = true; }
                     }
                 } else if (cid == 0x0075) {
                     snprintf(proto, sizeof(proto), "Samsung BLE");
-                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "SAMSUNG %.11s", tail); hasRealName = true; }
+                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "SAMSUNG %.11s", tail5); hasRealName = true; }
                 } else if (cid == 0x0006) {
                     snprintf(proto, sizeof(proto), "Microsoft BLE");
-                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "MSFT %.11s", tail); hasRealName = true; }
+                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "MSFT %.11s", tail5); hasRealName = true; }
                 } else if (cid == 0x00E0) {
                     snprintf(proto, sizeof(proto), "Google BLE");
-                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "GOOGLE %.11s", tail); hasRealName = true; }
+                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "GOOGLE %.11s", tail5); hasRealName = true; }
+                }
+            } else if ((adType == 0x02 || adType == 0x03) && dlen >= 2) {
+                for (size_t u = 0; u + 1 < dlen; u += 2) {
+                    uint16_t uuid16 = static_cast<uint16_t>(fdata[u]) |
+                                      (static_cast<uint16_t>(fdata[u + 1]) << 8);
+                    if (uuid16 == 0xFEAA) {
+                        snprintf(proto, sizeof(proto), "Eddystone");
+                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "EDDYSTONE"); hasRealName = true; }
+                    } else if (uuid16 == 0xFEED) {
+                        snprintf(proto, sizeof(proto), "Tile Beacon");
+                        if (!hasRealName) { snprintf(lbl, sizeof(lbl), "TILE TAG"); hasRealName = true; }
+                    }
+                }
+            } else if (adType == 0x16 && dlen >= 2) {
+                uint16_t svcUuid16 = static_cast<uint16_t>(fdata[0]) |
+                                     (static_cast<uint16_t>(fdata[1]) << 8);
+                if (svcUuid16 == 0xFEAA) {
+                    snprintf(proto, sizeof(proto), "Eddystone");
+                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "EDDYSTONE"); hasRealName = true; }
+                } else if (svcUuid16 == 0xFEED) {
+                    snprintf(proto, sizeof(proto), "Tile Beacon");
+                    if (!hasRealName) { snprintf(lbl, sizeof(lbl), "TILE TAG"); hasRealName = true; }
                 }
             }
-        }
-
-        if (dev->haveServiceUUID()) {
-            std::string su = dev->getServiceUUID(0).toString();
-            if (strstr(su.c_str(), "feaa") || strstr(su.c_str(), "FEAA")) {
-                snprintf(proto, sizeof(proto), "Eddystone");
-                if (!hasRealName) { snprintf(lbl, sizeof(lbl), "EDDYSTONE"); hasRealName = true; }
-            } else if (strstr(su.c_str(), "feed") || strstr(su.c_str(), "FEED")) {
-                snprintf(proto, sizeof(proto), "Tile Beacon");
-                if (!hasRealName) { snprintf(lbl, sizeof(lbl), "TILE TAG"); hasRealName = true; }
-            }
+            pos += 1 + flen;
         }
 
         if (lbl[0] == '\0') {
-            const char* tail = (strlen(macStr) >= 8) ? (macStr + strlen(macStr) - 8) : macStr;
-            snprintf(lbl, sizeof(lbl), "BLE %.14s", tail);
+            snprintf(lbl, sizeof(lbl), "BLE %.14s", macStr + 9);
         }
 
+        uint16_t advBytes = static_cast<uint16_t>(adLen > 0 ? adLen : 38u);
         g_activeMgr->pushRfCallbackEvent(uid, SignalDomain::MW_2G4, lbl, hasRealName,
-                                         macStr, proto, 0, 2440.0f, rssi, ref1m, 0, 38, false);
+                                         macStr, proto, 0, 2440.0f, rssi, ref1m, 0, advBytes, false);
     }
 
     void onScanEnd(const NimBLEScanResults& /*results*/, int /*reason*/) override {
@@ -433,12 +464,48 @@ void SensorManager::unlockInI2C() {
 }
 
 void SensorManager::deselectAllSpi() {
-    pinMode(AdvPins::SD_CS_PIN, OUTPUT);
-    digitalWrite(AdvPins::SD_CS_PIN, HIGH);
-    pinMode(AdvPins::EXT_PIN13_G5, OUTPUT);
-    digitalWrite(AdvPins::EXT_PIN13_G5, HIGH);
-    pinMode(AdvPins::EXT_PIN5_G6, OUTPUT);
-    digitalWrite(AdvPins::EXT_PIN5_G6, HIGH);
+    AdvPins::deselectAllSharedSpiCs();
+}
+
+void SensorManager::markPrefsDirty() {
+    _prefsDirtyMs = millis();
+    _prefsDirty   = true;
+}
+
+void SensorManager::enqueueAudioCue(AudioCue cue) {
+    if (_mods.audioClickEnabled && _spkActive.load(std::memory_order_relaxed)) {
+        _pendingAudioCue.store(static_cast<uint8_t>(cue), std::memory_order_release);
+    }
+}
+
+void SensorManager::initRmtIrChannel(uint8_t ch, int gpioPin, bool& outReady) {
+    if (outReady) return;
+    rmt_config_t cfg = RMT_DEFAULT_CONFIG_TX(
+        static_cast<gpio_num_t>(gpioPin),
+        static_cast<rmt_channel_t>(ch)
+    );
+    cfg.tx_config.carrier_en           = true;
+    cfg.tx_config.carrier_freq_hz      = 38000;
+    cfg.tx_config.carrier_duty_percent = 33;
+    cfg.tx_config.carrier_level        = RMT_CARRIER_LEVEL_HIGH;
+    cfg.tx_config.idle_level           = RMT_IDLE_LEVEL_LOW;
+    cfg.tx_config.idle_output_en       = true;
+
+    if (rmt_config(&cfg) == ESP_OK && rmt_driver_install(cfg.channel, 0, 0) == ESP_OK) {
+        outReady = true;
+    } else {
+        pinMode(gpioPin, OUTPUT);
+        digitalWrite(gpioPin, LOW);
+        outReady = false;
+    }
+}
+
+void SensorManager::releaseRmtIrChannel(uint8_t ch, int gpioPin, bool& ioReady) {
+    if (!ioReady) return;
+    rmt_wait_tx_done(static_cast<rmt_channel_t>(ch), pdMS_TO_TICKS(15));
+    rmt_driver_uninstall(static_cast<rmt_channel_t>(ch));
+    gpio_reset_pin(static_cast<gpio_num_t>(gpioPin));
+    ioReady = false;
 }
 
 bool SensorManager::probeI2C(uint8_t addr, bool useExI2C) {
@@ -545,21 +612,26 @@ void SensorManager::pushRfCallbackEvent(uint32_t uid, SignalDomain dom, const ch
 void SensorManager::begin() {
     g_activeMgr = this;
 
+    // Load CRC32-validated user preferences from NVS before configuring radios/SD
+    bool hadSavedPrefs = ConfigStore::load(_mods, _filt);
+
     pinMode(AdvPins::KB_INT, INPUT_PULLUP);
     deselectAllSpi();
     SPI.begin(AdvPins::SPI_SCK_PIN, AdvPins::SPI_MISO_PIN, AdvPins::SPI_MOSI_PIN, -1);
 
-    pinMode(AdvPins::IR_TX, OUTPUT);
-    digitalWrite(AdvPins::IR_TX, LOW);
+    // Non-blocking hardware RMT 38kHz carrier transmitter on built-in G44 IR LED
+    initRmtIrChannel(kRmtChOnboardIrG44, AdvPins::IR_TX, _rmtG44Ready);
 
     // RAM-only 2.4 GHz station initialization:
-    // CRITICAL FIX: wifioff MUST be false in WiFi.disconnect(false, false), otherwise
+    // CRITICAL: wifioff MUST be false in WiFi.disconnect(false, false), otherwise
     // arduino-esp32 calls WiFi.enableSTA(false) -> WIFI_MODE_NULL and kills promiscuous RX!
     WiFi.persistent(false);
     WiFi.setAutoReconnect(false);
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(false, false);
-    esp_wifi_start();
+    if (esp_wifi_start() == ESP_OK) {
+        _wifiHwStarted = true;
+    }
 
     NimBLEDevice::init("");
     NimBLEScan* pScan = NimBLEDevice::getScan();
@@ -575,10 +647,16 @@ void SensorManager::begin() {
 
     _mods.imuOnline = M5.Imu.isEnabled();
     if (_mods.imuOnline) {
-        calibrateImuGyroBias(44);
+        calibrateImuGyroBiasSync(44);
     }
 
+    SubGhzPreset savedPreset = _filt.subGhzPreset;
     autoDetectHardware();
+    if (hadSavedPrefs && _mods.rearCapOnline) {
+        selectSubGhzPreset(savedPreset);
+    }
+
+    _env.freeHeapKb = static_cast<uint16_t>(ESP.getFreeHeap() / 1024u);
 
     syncAudioCodecRoute();
     syncBleEngine();
@@ -588,7 +666,7 @@ void SensorManager::begin() {
         xTaskCreatePinnedToCore(
             rfWorkerTaskEntry,
             "AetherRF_C0",
-            8192,
+            WORKER_STACK_SIZE,
             this,
             2,
             &_workerTask,
@@ -603,6 +681,43 @@ void SensorManager::rfWorkerTaskEntry(void* arg) {
         self->runAcquisitionStep(millis());
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+}
+
+void SensorManager::pollBatteryAndCheckCritical(uint32_t nowMs, bool forceNow) {
+    if (!forceNow && _lastBatPollMs != 0 && (nowMs - _lastBatPollMs < 5000u)) {
+        return;
+    }
+    _lastBatPollMs = nowMs;
+
+    lockInI2C();
+    int lvl = M5.Power.getBatteryLevel();
+    unlockInI2C();
+    uint8_t clampedPct = static_cast<uint8_t>(constrain(lvl, 0, 100));
+
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    _env.batteryPct = clampedPct;
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
+
+    // Hysteresis reset once charger restores battery >= 15%
+    if (clampedPct >= 15u) {
+        _critBatFlushed = false;
+    } else if (clampedPct > 0u && clampedPct <= 8u && !_critBatFlushed) {
+        _critBatFlushed    = true;
+        _critBatAlertReady = true;
+        enqueueAudioCue(AudioCue::ALERT_WARN);
+        if (_sdLogger.isOnline()) {
+            _pendingSdManualDump = true; // Emergency FAT32 session flush before brownout
+        }
+    }
+}
+
+void SensorManager::syncSdStatsLocked() {
+    _mods.sdCardOnline   = _sdLogger.isOnline();
+    _mods.sdCardError    = _mods.sdLoggingEnabled && _sdLogger.hasError();
+    _env.sdSessionId     = _sdLogger.sessionId();
+    _env.sdLoggedRows    = _sdLogger.loggedRows();
+    _env.sdUniqueSources = _sdLogger.uniqueCount();
+    _env.sdLastWriteMs   = _sdLogger.lastWriteMs();
 }
 
 void SensorManager::autoDetectHardware() {
@@ -620,10 +735,7 @@ void SensorManager::autoDetectHardware() {
     _mods.micOnline          = M5.Mic.isEnabled();
     _mods.acousticMicEnabled = _mods.micOnline && !_mods.audioClickEnabled;
 
-    lockInI2C();
-    int lvl = M5.Power.getBatteryLevel();
-    unlockInI2C();
-    _env.batteryPct = static_cast<uint8_t>(constrain(lvl, 0, 100));
+    pollBatteryAndCheckCritical(millis(), true);
 
     if (probeI2C(AdvPins::I2CAddr::PI4IOE5V6408, false)) {
         setRearCap(RearCapMode::CAP_LORA1262_U214, true);
@@ -639,13 +751,10 @@ void SensorManager::autoDetectHardware() {
     rescanExternalSensors(true);
 
     // Auto-detect microSD card on shared SPI (CS=G12) after Cap CS lines (G5/G6) are safe HIGH
-    bool sdOk = _sdLogger.beginOrRemount(_env, _mods);
+    _sdLogger.beginOrRemount(_env, _mods);
+    _lastSdRetryMs = millis();
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-    _mods.sdCardOnline   = sdOk;
-    _env.sdSessionId     = _sdLogger.sessionId();
-    _env.sdLoggedRows    = _sdLogger.loggedRows();
-    _env.sdUniqueSources = _sdLogger.uniqueCount();
-    _env.sdLastWriteMs   = _sdLogger.lastWriteMs();
+    syncSdStatsLocked();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
 
     syncAudioCodecRoute();
@@ -656,7 +765,7 @@ void SensorManager::autoDetectHardware() {
 }
 
 // ============================================================================
-// KEYBOARD IRQ WATCHDOG, 3D IMU & TARGET LOCK HOMING SONAR (Core 1)
+// KEYBOARD IRQ WATCHDOG, 3D IMU, NON-BLOCKING TARE & SONAR/AUDIO CUES (Core 1)
 // ============================================================================
 
 void SensorManager::serviceKeyboardWatchdog(uint32_t nowMs) {
@@ -684,7 +793,7 @@ void SensorManager::serviceKeyboardWatchdog(uint32_t nowMs) {
     _lastKbPressedCnt = pressedCnt;
 }
 
-void SensorManager::calibrateImuGyroBias(uint16_t samples) {
+void SensorManager::calibrateImuGyroBiasSync(uint16_t samples) {
     if (!_mods.imuOnline || samples == 0) return;
 
     float sumG[3] = {0.0f, 0.0f, 0.0f};
@@ -738,15 +847,32 @@ void SensorManager::calibrateImuGyroBias(uint16_t samples) {
     }
 }
 
-void SensorManager::updateImuHeading(uint32_t nowMs) {
-    if (_pendingImuCalib) {
-        _pendingImuCalib = false;
-        calibrateImuGyroBias(32);
+void SensorManager::startAsyncImuCalibration(uint8_t samples) {
+    if (!_mods.imuOnline || samples == 0) {
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
         _env.headingDeg = 0.0f;
         if (_stateMutex) xSemaphoreGive(_stateMutex);
-        _lastImuMs = millis();
         return;
+    }
+
+    _imuCalibTarget  = samples;
+    _imuCalibSamples = 0;
+    for (int k = 0; k < 3; ++k) {
+        _imuCalibSumG[k] = 0.0f;
+        _imuCalibSumA[k] = 0.0f;
+        _imuCalibMinG[k] = 1e6f;
+        _imuCalibMaxG[k] = -1e6f;
+    }
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    _env.headingDeg     = 0.0f;
+    _env.imuCalibrating = true;
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
+}
+
+void SensorManager::updateImuHeading(uint32_t nowMs) {
+    if (_pendingImuCalib) {
+        _pendingImuCalib = false;
+        startAsyncImuCalibration(32);
     }
 
     if (!_mods.imuCompassEnabled || !_mods.imuOnline) return;
@@ -768,6 +894,55 @@ void SensorManager::updateImuHeading(uint32_t nowMs) {
     bool okA = M5.Imu.getAccel(&ax, &ay, &az);
     unlockInI2C();
     if (!okG) return;
+
+    // Non-blocking runtime calibration state machine (zero delay(), 30 FPS UI stays fluid)
+    if (_imuCalibTarget > 0) {
+        _imuCalibSumG[0] += wx; _imuCalibSumG[1] += wy; _imuCalibSumG[2] += wz;
+        if (wx < _imuCalibMinG[0]) _imuCalibMinG[0] = wx;
+        if (wx > _imuCalibMaxG[0]) _imuCalibMaxG[0] = wx;
+        if (wy < _imuCalibMinG[1]) _imuCalibMinG[1] = wy;
+        if (wy > _imuCalibMaxG[1]) _imuCalibMaxG[1] = wy;
+        if (wz < _imuCalibMinG[2]) _imuCalibMinG[2] = wz;
+        if (wz > _imuCalibMaxG[2]) _imuCalibMaxG[2] = wz;
+        if (okA) {
+            _imuCalibSumA[0] += ax;
+            _imuCalibSumA[1] += ay;
+            _imuCalibSumA[2] += az;
+        }
+        ++_imuCalibSamples;
+
+        if (_imuCalibSamples >= _imuCalibTarget) {
+            float n    = static_cast<float>(_imuCalibSamples);
+            float span = fmaxf(_imuCalibMaxG[0] - _imuCalibMinG[0],
+                               fmaxf(_imuCalibMaxG[1] - _imuCalibMinG[1],
+                                     _imuCalibMaxG[2] - _imuCalibMinG[2]));
+            bool stillOk = (span < 8.5f);
+            if (stillOk) {
+                _gyroBias[0] = _imuCalibSumG[0] / n;
+                _gyroBias[1] = _imuCalibSumG[1] / n;
+                _gyroBias[2] = _imuCalibSumG[2] / n;
+                _mods.imuGyroCalibrated = true;
+            }
+            float axm   = _imuCalibSumA[0] / n;
+            float aym   = _imuCalibSumA[1] / n;
+            float azm   = _imuCalibSumA[2] / n;
+            float normA = sqrtf(axm * axm + aym * aym + azm * azm);
+            if (normA > 0.4f) {
+                _gravityVec[0] = axm / normA;
+                _gravityVec[1] = aym / normA;
+                _gravityVec[2] = azm / normA;
+                _gravityInit   = true;
+            }
+            _imuCalibTarget = 0;
+            if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+            _env.headingDeg      = 0.0f;
+            _env.imuCalibrating  = false;
+            _imuCalibResultOk    = stillOk;
+            _imuCalibResultReady = true;
+            if (_stateMutex) xSemaphoreGive(_stateMutex);
+        }
+        return;
+    }
 
     float accelMag = sqrtf(ax * ax + ay * ay + az * az);
     if (okA && accelMag > 0.65f && accelMag < 1.35f) {
@@ -828,38 +1003,65 @@ void SensorManager::updateCore1(uint32_t nowMs) {
     serviceKeyboardWatchdog(nowMs);
     updateImuHeading(nowMs);
 
-    // Geiger/Sonar proximity click on Core 1:
-    // If Target Lock ('L') is active, follow EXCLUSIVELY the locked source!
-    if (_mods.audioClickEnabled && !_mods.scanPaused && _spkActive) {
-        float targetDistM  = -1.0f;
-        bool  isLockedTone = false;
+    if (!_mods.audioClickEnabled || !_spkActive.load(std::memory_order_acquire)) {
+        _pendingAudioCue.store(0, std::memory_order_relaxed);
+        return;
+    }
 
-        if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-        if (_filt.lockedSourceUid != 0) {
-            isLockedTone = true;
-            for (size_t i = 0; i < MAX_SOURCES; ++i) {
-                if (_sources[i].active && _sources[i].uid == _filt.lockedSourceUid &&
-                    (nowMs - _sources[i].lastSeenMs <= 4500u)) {
-                    targetDistM = _sources[i].distanceM;
-                    break;
-                }
-            }
-        } else {
-            const SignalSource* top[1] = {nullptr};
-            if (getFilteredSources(top, 1) > 0 && top[0]) {
-                targetDistM = top[0]->distanceM;
+    // 1) Discrete confirmation / alert audio cues (only when Speaker route is active, never interrupts MEMS Mic)
+    uint8_t cueVal = _pendingAudioCue.exchange(0, std::memory_order_acq_rel);
+    if (cueVal != 0) {
+        float    cueFreq = 3100.0f;
+        uint32_t cueMs   = 18;
+        switch (static_cast<AudioCue>(cueVal)) {
+            case AudioCue::LOCK_ON:    cueFreq = 3300.0f; cueMs = 20; break;
+            case AudioCue::IR_DECODED: cueFreq = 3650.0f; cueMs = 14; break;
+            case AudioCue::SD_SAVED:   cueFreq = 3050.0f; cueMs = 24; break;
+            case AudioCue::ALERT_WARN: cueFreq = 1380.0f; cueMs = 45; break;
+            default: break;
+        }
+        lockInI2C();
+        if (_spkActive.load(std::memory_order_relaxed)) {
+            M5Cardputer.Speaker.tone(cueFreq, cueMs);
+            _lastAudioMs = nowMs;
+        }
+        unlockInI2C();
+        return;
+    }
+
+    if (_mods.scanPaused) return;
+
+    // 2) Geiger/Sonar proximity click on Core 1 (follows locked target exclusively when 'L' is active)
+    float targetDistM  = -1.0f;
+    bool  isLockedTone = false;
+
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    if (_filt.lockedSourceUid != 0) {
+        isLockedTone = true;
+        for (size_t i = 0; i < MAX_SOURCES; ++i) {
+            if (_sources[i].active && _sources[i].uid == _filt.lockedSourceUid &&
+                (nowMs - _sources[i].lastSeenMs <= 4500u)) {
+                targetDistM = _sources[i].distanceM;
+                break;
             }
         }
-        if (_stateMutex) xSemaphoreGive(_stateMutex);
+    } else {
+        const SignalSource* top[1] = {nullptr};
+        if (getFilteredSources(top, 1, SourceSortMode::DISTANCE) > 0 && top[0]) {
+            targetDistM = top[0]->distanceM;
+        }
+    }
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
 
-        if (targetDistM > 0.0f) {
-            uint32_t interval = static_cast<uint32_t>(constrain(targetDistM * 130.0f, 75.0f, 1150.0f));
-            if (nowMs - _lastAudioMs >= interval) {
-                _lastAudioMs = nowMs;
-                lockInI2C();
+    if (targetDistM > 0.0f) {
+        uint32_t interval = static_cast<uint32_t>(constrain(targetDistM * 130.0f, 75.0f, 1150.0f));
+        if (nowMs - _lastAudioMs >= interval) {
+            _lastAudioMs = nowMs;
+            lockInI2C();
+            if (_spkActive.load(std::memory_order_relaxed)) {
                 M5Cardputer.Speaker.tone(isLockedTone ? 2800.0f : 2400.0f, 6);
-                unlockInI2C();
             }
+            unlockInI2C();
         }
     }
 }
@@ -869,12 +1071,10 @@ void SensorManager::updateCore1(uint32_t nowMs) {
 // ============================================================================
 
 void SensorManager::applyRadioCoexistence() {
-    bool wifiActive = _mods.wifi24gEnabled && !_mods.scanPaused;
+    bool wifiActive = _mods.wifi24gEnabled && !_mods.scanPaused && _wifiHwStarted;
     bool bleActive  = _mods.ble24gEnabled && !_mods.scanPaused;
 
     if (wifiActive) {
-        // ESP32-S3 requires WIFI_PS_MIN_MODEM when sharing the 2.4 GHz radio with BLE,
-        // whereas WIFI_PS_NONE maximizes promiscuous RX duty cycle when BLE is disabled.
         esp_wifi_set_ps(bleActive ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
     }
 
@@ -899,17 +1099,27 @@ void SensorManager::syncWifiEngine() {
             WiFi.scanDelete();
             _wifiScanRunning = false;
         }
+        // Power down 2.4 GHz Wi-Fi modem when disabled or paused to save ~90-110 mA
+        if (_wifiHwStarted) {
+            esp_wifi_stop();
+            _wifiHwStarted = false;
+        }
+        applyRadioCoexistence();
         return;
     }
 
-    // Guarantee Wi-Fi STA driver is active (never left in WIFI_MODE_NULL / stopped)
+    // Guarantee Wi-Fi STA driver is active
     if (WiFi.getMode() != WIFI_STA) {
         WiFi.persistent(false);
         WiFi.setAutoReconnect(false);
         WiFi.mode(WIFI_STA);
         WiFi.disconnect(false, false);
     }
-    esp_wifi_start();
+    if (!_wifiHwStarted) {
+        if (esp_wifi_start() == ESP_OK) {
+            _wifiHwStarted = true;
+        }
+    }
     applyRadioCoexistence();
 
     if (_mods.wifiMode == Wifi24gMode::AP_ONLY) {
@@ -973,9 +1183,9 @@ void SensorManager::syncAudioCodecRoute() {
 
     lockInI2C();
     if (wantMic) {
-        if (_spkActive) {
+        if (_spkActive.load(std::memory_order_relaxed)) {
+            _spkActive.store(false, std::memory_order_release);
             M5Cardputer.Speaker.end();
-            _spkActive = false;
         }
         if (!M5.Mic.isRunning()) {
             M5.Mic.begin();
@@ -986,10 +1196,10 @@ void SensorManager::syncAudioCodecRoute() {
             M5.Mic.end();
             _micCapturing = false;
         }
-        if (wantSpk && !_spkActive) {
+        if (wantSpk && !_spkActive.load(std::memory_order_relaxed)) {
             M5Cardputer.Speaker.begin();
             M5Cardputer.Speaker.setVolume(64);
-            _spkActive = true;
+            _spkActive.store(true, std::memory_order_release);
         }
     }
     unlockInI2C();
@@ -997,12 +1207,12 @@ void SensorManager::syncAudioCodecRoute() {
 
 void SensorManager::syncRadioFrequency() {
     float f = _filt.subGhzFreqMHz;
+    _sweepPrimed = false;
     if (_cc1101 && _mods.rearCapOnline) {
         deselectAllSpi();
         _cc1101->setFrequency(f);
-        applyCC1101BandSwitch(f);
+        applyCC1101BandSwitch(f, true);
         _cc1101->startReceive();
-        applyCC1101BandSwitch(f);
     } else if (_sx1262 && _mods.rearCapOnline) {
         deselectAllSpi();
         _sx1262->setFrequency(f);
@@ -1101,6 +1311,7 @@ bool SensorManager::probeLd2410Radar(uint32_t timeoutMs) {
         detachInterrupt(digitalPinToInterrupt(AdvPins::U002_IR_RX_PIN));
         _irIsrAttached = false;
     }
+    releaseRmtIrChannel(kRmtChGroveIrG2, AdvPins::U002_IR_TX_PIN, _rmtG2Ready);
     _extSerial.end();
     _extSerial.begin(256000, SERIAL_8N1, AdvPins::GROVE_WHITE, AdvPins::GROVE_YELLOW);
 
@@ -1123,18 +1334,30 @@ bool SensorManager::probeLd2410Radar(uint32_t timeoutMs) {
 
 void SensorManager::emitIrCarrierBurst38kHz(uint16_t durationUs, bool includeG44, bool includeU002G2) {
     if (!includeG44 && !includeU002G2) return;
-    // Half-period of 38.0 kHz is ~13.15 us
-    uint16_t cycles = static_cast<uint16_t>(durationUs / 26u);
-    for (uint16_t c = 0; c < cycles; ++c) {
-        if (includeG44)    digitalWrite(AdvPins::IR_TX, HIGH);
-        if (includeU002G2) digitalWrite(AdvPins::U002_IR_TX_PIN, HIGH);
-        delayMicroseconds(13);
-        if (includeG44)    digitalWrite(AdvPins::IR_TX, LOW);
-        if (includeU002G2) digitalWrite(AdvPins::U002_IR_TX_PIN, LOW);
-        delayMicroseconds(13);
+
+    // Asynchronous ESP32-S3 RMT hardware 38 kHz 33%-duty carrier burst (0.0 ms CPU blocking!)
+    rmt_item32_t item{};
+    item.duration0 = (durationUs > 32000u) ? 32000u : durationUs;
+    item.level0    = 1;
+    item.duration1 = 100;
+    item.level1    = 0;
+
+    if (includeG44) {
+        if (_rmtG44Ready) {
+            rmt_write_items(static_cast<rmt_channel_t>(kRmtChOnboardIrG44), &item, 1, false);
+        } else {
+            uint16_t cycles = static_cast<uint16_t>(durationUs / 26u);
+            for (uint16_t c = 0; c < cycles; ++c) {
+                digitalWrite(AdvPins::IR_TX, HIGH);
+                delayMicroseconds(13);
+                digitalWrite(AdvPins::IR_TX, LOW);
+                delayMicroseconds(13);
+            }
+        }
     }
-    if (includeG44)    digitalWrite(AdvPins::IR_TX, LOW);
-    if (includeU002G2) digitalWrite(AdvPins::U002_IR_TX_PIN, LOW);
+    if (includeU002G2 && _rmtG2Ready) {
+        rmt_write_items(static_cast<rmt_channel_t>(kRmtChGroveIrG2), &item, 1, false);
+    }
 }
 
 bool SensorManager::probeU002IrLoopback() {
@@ -1145,20 +1368,17 @@ bool SensorManager::probeU002IrLoopback() {
         detachInterrupt(digitalPinToInterrupt(AdvPins::U002_IR_RX_PIN));
         _irIsrAttached = false;
     }
+    releaseRmtIrChannel(kRmtChGroveIrG2, AdvPins::U002_IR_TX_PIN, _rmtG2Ready);
 
     pinMode(AdvPins::U002_IR_TX_PIN, OUTPUT);
     digitalWrite(AdvPins::U002_IR_TX_PIN, LOW);
     pinMode(AdvPins::U002_IR_RX_PIN, INPUT_PULLUP);
     delayMicroseconds(400);
 
-    // Idle line on G1 must sit HIGH when no 38 kHz burst is active
     if (digitalRead(AdvPins::U002_IR_RX_PIN) == LOW) {
         return false;
     }
 
-    // Quick 3-burst 38 kHz optical loopback check (< 4 ms total):
-    // IRM-3638T pulls G1 LOW after ~6-10 cycles (~200 us) WHILE the 38 kHz carrier is active,
-    // and releases HIGH ~150-300 us after the burst ends.
     int hits = 0;
     for (int b = 0; b < 3; ++b) {
         bool sawLow = false;
@@ -1183,6 +1403,7 @@ void SensorManager::reconfigureGrovePins() {
         detachInterrupt(digitalPinToInterrupt(AdvPins::U002_IR_RX_PIN));
         _irIsrAttached = false;
     }
+    releaseRmtIrChannel(kRmtChGroveIrG2, AdvPins::U002_IR_TX_PIN, _rmtG2Ready);
     _mods.extIrTxG2Available = false;
 
     if (_mods.rearCap == RearCapMode::CAP_LORA1262_U214) {
@@ -1209,10 +1430,9 @@ void SensorManager::reconfigureGrovePins() {
         return;
     }
 
-    // Configure Side Grove (G2/G1) natively for M5Stack Unit IR SKU:U002 (G2 = 940nm TX, G1 = 38kHz RX)
-    pinMode(AdvPins::U002_IR_TX_PIN, OUTPUT);
-    digitalWrite(AdvPins::U002_IR_TX_PIN, LOW);
-    _mods.extIrTxG2Available = true;
+    // Configure Side Grove (G2/G1) natively for M5Stack Unit IR SKU:U002 (G2 = RMT 38kHz TX, G1 = 38kHz RX)
+    initRmtIrChannel(kRmtChGroveIrG2, AdvPins::U002_IR_TX_PIN, _rmtG2Ready);
+    _mods.extIrTxG2Available = _rmtG2Ready;
 
     if (_mods.extIrRxEnabled) {
         pinMode(AdvPins::U002_IR_RX_PIN, INPUT_PULLUP);
@@ -1242,6 +1462,7 @@ void SensorManager::rescanExternalSensors(bool autoConfigureEnableFlags) {
     _tmosOnExI2C             = false;
     _tofOnExI2C              = false;
 
+    releaseRmtIrChannel(kRmtChGroveIrG2, AdvPins::U002_IR_TX_PIN, _rmtG2Ready);
     if (_mods.extExI2cActive) {
         M5.Ex_I2C.release();
         _mods.extExI2cActive = false;
@@ -1320,7 +1541,6 @@ void SensorManager::rescanExternalSensors(bool autoConfigureEnableFlags) {
 
     if (autoConfigureEnableFlags) {
         _mods.extMw24gEnabled    = _mods.extMw24gOnline;
-        // Keep IR RX automatically enabled whenever Grove is free for Unit IR U002 or I2C IR units exist!
         _mods.extIrRxEnabled     = (groveIrReady || _mods.extIrUnitOnline || _mods.extTmosOnline || _mods.extTofOnline);
         _mods.extUvEnabled       = _mods.extUvI2cOnline;
         _mods.extUvAnalogEnabled = false;
@@ -1333,7 +1553,7 @@ void SensorManager::rescanExternalSensors(bool autoConfigureEnableFlags) {
 }
 
 // ============================================================================
-// MULTI-PROTOCOL INFRARED DECODER FOR UNIT IR SKU:U002 (NEC, Samsung, SIRC, RC5, RAW)
+// MULTI-PROTOCOL INFRARED DECODER HOOKS (Delegates to IrDecoder module)
 // ============================================================================
 
 void SensorManager::injectIrPulseFrame(const uint16_t* durationsUs, size_t count) {
@@ -1356,145 +1576,8 @@ bool SensorManager::decodeIrPulseFrame(const uint16_t* dur, size_t count,
                                        char* outCode,  size_t codeSize,
                                        char* outProto, size_t protoSize,
                                        bool& outIsRepeat) {
-    outIsRepeat = false;
-    if (!dur || count < 3) return false;
-
-    // 1) NEC / NEC-Extended / NEC Repeat (9000 us Mark + 4500 us Space / 2250 us Repeat)
-    if (inUs(dur[0], 7500, 10500)) {
-        if (count >= 3 && inUs(dur[1], 1800, 2750) && inUs(dur[2], 350, 850)) {
-            outIsRepeat = true;
-            snprintf(outLabel, labelSize, "U002 NEC");
-            snprintf(outCode,  codeSize,  "NEC REPEAT");
-            snprintf(outProto, protoSize, "IR NEC Repeat");
-            return true;
-        }
-        if (count >= 67 && inUs(dur[1], 3600, 5300)) {
-            uint32_t bits = 0;
-            bool ok = true;
-            for (int b = 0; b < 32; ++b) {
-                uint16_t mk = dur[2 + b * 2];
-                uint16_t sp = dur[3 + b * 2];
-                if (!inUs(mk, 300, 850)) { ok = false; break; }
-                if (inUs(sp, 1150, 2250))      bits |= (1UL << b);
-                else if (!inUs(sp, 280, 950))  { ok = false; break; }
-            }
-            if (ok) {
-                uint8_t a0 = static_cast<uint8_t>(bits & 0xFFu);
-                uint8_t a1 = static_cast<uint8_t>((bits >> 8) & 0xFFu);
-                uint8_t c0 = static_cast<uint8_t>((bits >> 16) & 0xFFu);
-                if ((a0 ^ a1) == 0xFFu) {
-                    snprintf(outLabel, labelSize, "U002 NEC");
-                    snprintf(outCode,  codeSize,  "NEC A:0x%02X C:0x%02X", a0, c0);
-                    snprintf(outProto, protoSize, "IR NEC 38kHz");
-                } else {
-                    uint16_t addr16 = static_cast<uint16_t>(a0) | (static_cast<uint16_t>(a1) << 8);
-                    snprintf(outLabel, labelSize, "U002 NEC-Ext");
-                    snprintf(outCode,  codeSize,  "NECX %04X C:0x%02X", addr16, c0);
-                    snprintf(outProto, protoSize, "IR NEC-Ext");
-                }
-                return true;
-            }
-        }
-    }
-
-    // 2) Samsung 32-bit (4500 us Mark + 4500 us Space + 32 bits LSB-first)
-    if (count >= 67 && inUs(dur[0], 3800, 5300) && inUs(dur[1], 3800, 5300)) {
-        uint32_t bits = 0;
-        bool ok = true;
-        for (int b = 0; b < 32; ++b) {
-            uint16_t mk = dur[2 + b * 2];
-            uint16_t sp = dur[3 + b * 2];
-            if (!inUs(mk, 300, 850)) { ok = false; break; }
-            if (inUs(sp, 1150, 2250))      bits |= (1UL << b);
-            else if (!inUs(sp, 280, 950))  { ok = false; break; }
-        }
-        if (ok) {
-            uint8_t addr = static_cast<uint8_t>(bits & 0xFFu);
-            uint8_t cmd  = static_cast<uint8_t>((bits >> 16) & 0xFFu);
-            snprintf(outLabel, labelSize, "U002 SAMSUNG");
-            snprintf(outCode,  codeSize,  "SAM A:0x%02X C:0x%02X", addr, cmd);
-            snprintf(outProto, protoSize, "IR Samsung");
-            return true;
-        }
-    }
-
-    // 3) Sony SIRC 12 / 15 / 20-bit (2400 us Header Mark + 600 us Space, pulse-width Marks)
-    if (count >= 25 && inUs(dur[0], 1950, 2850) && inUs(dur[1], 350, 900)) {
-        size_t availBits = (count - 1) / 2;
-        uint8_t targetBits = (availBits >= 20) ? 20 : ((availBits >= 15) ? 15 : 12);
-        uint32_t bits = 0;
-        bool ok = true;
-        for (uint8_t b = 0; b < targetBits; ++b) {
-            uint16_t mk = dur[2 + b * 2];
-            if (b + 1 < targetBits && !inUs(dur[3 + b * 2], 300, 950)) {
-                ok = false;
-                break;
-            }
-            if (inUs(mk, 950, 1650))       bits |= (1UL << b);
-            else if (!inUs(mk, 350, 900))  { ok = false; break; }
-        }
-        if (ok) {
-            uint8_t cmd  = static_cast<uint8_t>(bits & 0x7Fu);
-            uint8_t addr = static_cast<uint8_t>((bits >> 7) & 0xFFu);
-            snprintf(outLabel, labelSize, "U002 SONY");
-            snprintf(outCode,  codeSize,  "SIRC%u A:%02X C:0x%02X", targetBits, addr, cmd);
-            snprintf(outProto, protoSize, "IR Sony SIRC");
-            return true;
-        }
-    }
-
-    // 4) Philips RC5 (14-bit Manchester bi-phase, half-bit T ~ 889 us)
-    if (count >= 13 && count <= 31 && inUs(dur[0], 550, 2150)) {
-        uint8_t halfBits[36] = {0};
-        size_t  hbLen = 0;
-        // Prepend initial Space half-bit of Start Bit S1 (0 -> 1 transition = logic 1)
-        halfBits[hbLen++] = 0;
-        bool ok = true;
-        for (size_t i = 0; i < count && hbLen < 32; ++i) {
-            uint8_t level = (i % 2 == 0) ? 1 : 0; // 1 = Mark, 0 = Space
-            if (inUs(dur[i], 550, 1320)) {
-                halfBits[hbLen++] = level;
-            } else if (inUs(dur[i], 1321, 2250) && hbLen + 1 < 34) {
-                halfBits[hbLen++] = level;
-                halfBits[hbLen++] = level;
-            } else {
-                ok = false;
-                break;
-            }
-        }
-        if (ok && hbLen == 27) {
-            halfBits[hbLen++] = 0; // Trailing idle Space half-bit
-        }
-        if (ok && hbLen >= 28) {
-            uint16_t rc5 = 0;
-            for (int b = 0; b < 14; ++b) {
-                uint8_t h0 = halfBits[b * 2];
-                uint8_t h1 = halfBits[b * 2 + 1];
-                if (h0 == 0 && h1 == 1)      rc5 = static_cast<uint16_t>((rc5 << 1) | 1u);
-                else if (h0 == 1 && h1 == 0) rc5 = static_cast<uint16_t>(rc5 << 1);
-                else { ok = false; break; }
-            }
-            if (ok && ((rc5 >> 13) & 1u) == 1u) {
-                uint8_t field = static_cast<uint8_t>((rc5 >> 12) & 1u);
-                uint8_t addr  = static_cast<uint8_t>((rc5 >> 6) & 0x1Fu);
-                uint8_t cmd   = static_cast<uint8_t>((rc5 & 0x3Fu) | (field ? 0u : 0x40u));
-                snprintf(outLabel, labelSize, "U002 RC5");
-                snprintf(outCode,  codeSize,  "RC5 A:0x%02X C:0x%02X", addr, cmd);
-                snprintf(outProto, protoSize, "IR Philips RC5");
-                return true;
-            }
-        }
-    }
-
-    // 5) Fallback RAW 38 kHz burst telemetry
-    uint32_t totalUs = 0;
-    for (size_t i = 0; i < count; ++i) totalUs += dur[i];
-    unsigned pulses = static_cast<unsigned>((count + 1) / 2);
-    unsigned ms     = static_cast<unsigned>((totalUs + 500u) / 1000u);
-    snprintf(outLabel, labelSize, "U002 IR 38k");
-    snprintf(outCode,  codeSize,  "RAW %up %ums", pulses > 99u ? 99u : pulses, ms > 999u ? 999u : ms);
-    snprintf(outProto, protoSize, "RAW 38kHz");
-    return true;
+    return IrDecoder::decodePulseFrame(dur, count, outLabel, labelSize,
+                                       outCode, codeSize, outProto, protoSize, outIsRepeat);
 }
 
 bool SensorManager::initCapLoRa1262Expander() {
@@ -1534,19 +1617,28 @@ bool SensorManager::initCapLoRa1262Radio() {
     _sx1262 = new SX1262(_radioMod);
 
     if (_sx1262->begin(_filt.subGhzFreqMHz, 125.0f, 9, 5, 0x12, 10, 8) != RADIOLIB_ERR_NONE) {
+        delete _sx1262;   _sx1262   = nullptr;
+        delete _radioMod; _radioMod = nullptr;
         return false;
     }
     _sx1262->startReceive();
+    _sweepPrimed = false;
     return true;
 }
 
-void SensorManager::applyCC1101BandSwitch(float freqMHz) {
+void SensorManager::applyCC1101BandSwitch(float freqMHz, bool forceApply) {
+    uint8_t region = (freqMHz <= 360.0f) ? 1u : ((freqMHz <= 500.0f) ? 2u : 3u);
+    if (!forceApply && region == _lastCcBandRegion) {
+        return; // Skip redundant GPIO + SPI GDO2 register writes when staying in same SP3T band
+    }
+    _lastCcBandRegion = region;
+
     pinMode(AdvPins::CapCC1101::RF_SW0, OUTPUT);
     uint8_t gdo2Cfg = 0x6F;
-    if (freqMHz <= 360.0f) {
+    if (region == 1u) {
         digitalWrite(AdvPins::CapCC1101::RF_SW0, LOW);
         gdo2Cfg = 0x6F;
-    } else if (freqMHz <= 500.0f) {
+    } else if (region == 2u) {
         digitalWrite(AdvPins::CapCC1101::RF_SW0, HIGH);
         gdo2Cfg = 0x2F;
     } else {
@@ -1574,11 +1666,14 @@ bool SensorManager::initCapCC1101Radio() {
     _cc1101 = new CC1101(_radioMod);
 
     if (_cc1101->begin(_filt.subGhzFreqMHz, 4.8f, 25.4f, 135.0f, 10, 16) != RADIOLIB_ERR_NONE) {
+        delete _cc1101;   _cc1101   = nullptr;
+        delete _radioMod; _radioMod = nullptr;
         return false;
     }
-    applyCC1101BandSwitch(_filt.subGhzFreqMHz);
+    _lastCcBandRegion = 0;
+    applyCC1101BandSwitch(_filt.subGhzFreqMHz, true);
     _cc1101->startReceive();
-    applyCC1101BandSwitch(_filt.subGhzFreqMHz);
+    _sweepPrimed = false;
     return true;
 }
 
@@ -1654,13 +1749,13 @@ void SensorManager::setRearCap(RearCapMode mode, bool autoConfigureSubmodules) {
     _mods.nfcOnline     = false;
     _mods.gnssOnline    = false;
     _env.gnssInView     = 0;
+    _sweepPrimed        = false;
+    _lastCcBandRegion   = 0;
 
     if (mode == RearCapMode::CAP_CC1101_U219) {
         _mods.rearCapOnline = initCapCC1101Radio();
         _mods.nfcOnline     = probeAndTareST25R3916();
         if (!_mods.rearCapOnline && !_mods.nfcOnline) {
-            if (_cc1101)   { delete _cc1101;   _cc1101 = nullptr; }
-            if (_radioMod) { delete _radioMod; _radioMod = nullptr; }
             pinMode(AdvPins::CapCC1101::POWER_EN, INPUT);
         }
     } else if (mode == RearCapMode::CAP_LORA1262_U214) {
@@ -1858,7 +1953,6 @@ void SensorManager::upsertSourceLocked(uint32_t uid, SignalDomain domain,
         }
     }
 
-    // Always update addressOrUid for dynamic sensors (IR decoded command, NFC ADC, GNSS coords, LD2410 cm)
     bool dynamicAddr = (domain == SignalDomain::INFRARED || domain == SignalDomain::NFC_HF ||
                         domain == SignalDomain::GNSS_L1  || domain == SignalDomain::MW_24G);
     if (addrStr && addrStr[0] != '\0' && (isNew || dynamicAddr || s.addressOrUid[0] == '\0')) {
@@ -1913,98 +2007,107 @@ void SensorManager::upsertSourceLocked(uint32_t uid, SignalDomain domain,
     _env.sdUniqueSources = _sdLogger.uniqueCount();
     if (newCode && domain == SignalDomain::INFRARED) {
         queueSdEventLocked("IR_CODE", s);
+        enqueueAudioCue(AudioCue::IR_DECODED);
     } else if (newUid) {
         queueSdEventLocked("NEW_SRC", s);
     }
 }
 
 void SensorManager::flushSdEventsAndSyncStats(uint32_t nowMs) {
-    // 1) Handle manual 'D' dump request on Core 0
-    if (_pendingSdManualDump) {
-        _pendingSdManualDump = false;
-        SignalSource snap[MAX_SOURCES];
-        EnvironmentState envSnap;
+    // 0) Debounced NVS preference save on Core 0 (850 ms coalesce window prevents Flash wear)
+    if (_prefsDirty && (nowMs - _prefsDirtyMs >= 850u)) {
         ModuleConfig modSnap;
         FilterConfig filtSnap;
+        if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+        modSnap     = _mods;
+        filtSnap    = _filt;
+        _prefsDirty = false;
+        if (_stateMutex) xSemaphoreGive(_stateMutex);
+        ConfigStore::save(modSnap, filtSnap);
+    }
+
+    // 1) Handle manual 'D' or critical-battery emergency dump on Core 0 using off-stack _sdSnapSources
+    if (_pendingSdManualDump) {
+        _pendingSdManualDump = false;
+        EnvironmentState envSnap;
+        ModuleConfig     modSnap;
+        FilterConfig     filtSnap;
 
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-        for (size_t i = 0; i < MAX_SOURCES; ++i) snap[i] = _sources[i];
+        for (size_t i = 0; i < MAX_SOURCES; ++i) _sdSnapSources[i] = _sources[i];
         envSnap  = _env;
         modSnap  = _mods;
         filtSnap = _filt;
         if (_stateMutex) xSemaphoreGive(_stateMutex);
 
-        bool ok = _sdLogger.flushFullSnapshotNow(snap, MAX_SOURCES, envSnap, modSnap, filtSnap, nowMs);
+        bool ok = _sdLogger.flushFullSnapshotNow(_sdSnapSources, MAX_SOURCES, envSnap, modSnap, filtSnap, nowMs);
+        _lastSdRetryMs = nowMs;
 
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-        _mods.sdCardOnline   = _sdLogger.isOnline();
-        _env.sdSessionId     = _sdLogger.sessionId();
-        _env.sdLoggedRows    = _sdLogger.loggedRows();
-        _env.sdUniqueSources = _sdLogger.uniqueCount();
-        _env.sdLastWriteMs   = _sdLogger.lastWriteMs();
-        _sdDumpResultOk      = ok;
-        _sdDumpResultReady   = true;
+        syncSdStatsLocked();
+        _sdDumpResultOk    = ok;
+        _sdDumpResultReady = true;
         if (_stateMutex) xSemaphoreGive(_stateMutex);
+
+        enqueueAudioCue(ok ? AudioCue::SD_SAVED : AudioCue::ALERT_WARN);
     }
 
-    // 2) Remount SD if user re-enabled SD logging in 3:MODULI
-    if (_pendingSdRemount) {
+    // 2) Explicit SD remount or automatic 30s hot-plug recovery when logging is enabled
+    bool autoRetryDue = (_mods.sdLoggingEnabled && !_sdLogger.isOnline() &&
+                         (nowMs - _lastSdRetryMs >= 30000u));
+    if (_pendingSdRemount || autoRetryDue) {
         _pendingSdRemount = false;
-        bool ok = _sdLogger.beginOrRemount(_env, _mods);
+        _lastSdRetryMs    = nowMs;
+        _sdLogger.beginOrRemount(_env, _mods);
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-        _mods.sdCardOnline   = ok;
-        _env.sdSessionId     = _sdLogger.sessionId();
-        _env.sdLoggedRows    = _sdLogger.loggedRows();
-        _env.sdUniqueSources = _sdLogger.uniqueCount();
-        _env.sdLastWriteMs   = _sdLogger.lastWriteMs();
+        syncSdStatsLocked();
         if (_stateMutex) xSemaphoreGive(_stateMutex);
     }
 
     // 3) Drain queued immediate SD timeline events (NEW_SRC, IR_CODE, LOCK_ON, LOCK_OFF)
     while (true) {
-        PendingSdEvent ev{};
-        bool hasEv = false;
+        PendingSdEvent   ev{};
+        bool             hasEv = false;
         EnvironmentState envSnap;
-        ModuleConfig modSnap;
+        ModuleConfig     modSnap;
 
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
         if (_sdEventTail != _sdEventHead) {
-            ev    = _sdEventQueue[_sdEventTail];
+            ev           = _sdEventQueue[_sdEventTail];
             _sdEventTail = static_cast<uint8_t>((_sdEventTail + 1u) % SD_EVENT_QUEUE);
-            hasEv = true;
-            envSnap = _env;
-            modSnap = _mods;
+            hasEv        = true;
+            envSnap      = _env;
+            modSnap      = _mods;
         }
         if (_stateMutex) xSemaphoreGive(_stateMutex);
 
         if (!hasEv) break;
         if (modSnap.sdLoggingEnabled && _sdLogger.isOnline()) {
-            _sdLogger.logEventRow(ev.tag, ev.src, envSnap, modSnap, nowMs);
+            if (!_sdLogger.logEventRow(ev.tag, ev.src, envSnap, modSnap, nowMs)) {
+                if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+                syncSdStatsLocked();
+                if (_stateMutex) xSemaphoreGive(_stateMutex);
+            }
         }
     }
 
-    // 4) Periodic 12s timeline & 24s summary updates
+    // 4) Periodic 12s timeline & 24s summary updates using off-stack _sdSnapSources
     if (_mods.sdLoggingEnabled && _sdLogger.isOnline()) {
-        SignalSource snap[MAX_SOURCES];
         EnvironmentState envSnap;
-        ModuleConfig modSnap;
-        FilterConfig filtSnap;
+        ModuleConfig     modSnap;
+        FilterConfig     filtSnap;
 
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-        for (size_t i = 0; i < MAX_SOURCES; ++i) snap[i] = _sources[i];
+        for (size_t i = 0; i < MAX_SOURCES; ++i) _sdSnapSources[i] = _sources[i];
         envSnap  = _env;
         modSnap  = _mods;
         filtSnap = _filt;
         if (_stateMutex) xSemaphoreGive(_stateMutex);
 
-        _sdLogger.servicePeriodic(snap, MAX_SOURCES, envSnap, modSnap, filtSnap, nowMs);
+        _sdLogger.servicePeriodic(_sdSnapSources, MAX_SOURCES, envSnap, modSnap, filtSnap, nowMs);
 
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-        _mods.sdCardOnline   = _sdLogger.isOnline();
-        _env.sdSessionId     = _sdLogger.sessionId();
-        _env.sdLoggedRows    = _sdLogger.loggedRows();
-        _env.sdUniqueSources = _sdLogger.uniqueCount();
-        _env.sdLastWriteMs   = _sdLogger.lastWriteMs();
+        syncSdStatsLocked();
         if (_stateMutex) xSemaphoreGive(_stateMutex);
     }
 }
@@ -2014,12 +2117,11 @@ void SensorManager::flushSdEventsAndSyncStats(uint32_t nowMs) {
 // ============================================================================
 
 void SensorManager::drainRfEventRing(uint32_t nowMs) {
-    RfRingEvent local[16];
     for (int batch = 0; batch < 4; ++batch) {
         size_t n = 0;
         portENTER_CRITICAL(&g_rfRingMux);
-        while (_rfTail != _rfHead && n < 16) {
-            local[n++] = _rfRing[_rfTail];
+        while (_rfTail != _rfHead && n < RF_DRAIN_BATCH) {
+            _rfDrainBatch[n++] = _rfRing[_rfTail];
             _rfTail = static_cast<uint8_t>((_rfTail + 1) % RF_RING_SIZE);
         }
         portEXIT_CRITICAL(&g_rfRingMux);
@@ -2029,7 +2131,7 @@ void SensorManager::drainRfEventRing(uint32_t nowMs) {
         int8_t sq = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
 
         for (size_t i = 0; i < n; ++i) {
-            const RfRingEvent& ev = local[i];
+            const RfRingEvent& ev = _rfDrainBatch[i];
             bool isLockedUid = (_filt.lockedSourceUid != 0 && ev.uid == _filt.lockedSourceUid);
             if (!isLockedUid) {
                 if (_filt.wifiChannelFilter != 0 && ev.channel != 0 && ev.channel != _filt.wifiChannelFilter) {
@@ -2112,33 +2214,32 @@ void SensorManager::updateWifi24G(uint32_t nowMs) {
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
         int8_t sq = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
         for (int16_t i = 0; i < status; ++i) {
-            int32_t rssi = WiFi.RSSI(i);
-            int32_t ch   = WiFi.channel(i);
-            if (ch < 1 || ch > 14) ch = 1;
+            // Read raw wifi_ap_record_t directly without Arduino String heap allocations
+            const auto* ap = static_cast<const wifi_ap_record_t*>(WiFi.getScanInfoByIndex(i));
+            if (!ap) continue;
+
+            int32_t rssi = ap->rssi;
+            int32_t ch   = (ap->primary >= 1 && ap->primary <= 14) ? ap->primary : 1;
             if (_filt.wifiChannelFilter != 0 && ch != _filt.wifiChannelFilter) continue;
             if (rssi < sq) continue;
 
-            String   ssid  = WiFi.SSID(i);
-            uint8_t* bmac  = WiFi.BSSID(i);
-            String   bsStr = WiFi.BSSIDstr(i);
-            uint32_t uid   = bmac ? fnv1aBytes(bmac, 6) : fnv1aStr(bsStr.c_str());
-
+            uint32_t uid = fnv1aBytes(ap->bssid, 6);
             char macBuf[20] = {0};
-            if (bmac) formatMac6(bmac, macBuf, sizeof(macBuf));
-            else      toUpperStr(bsStr.c_str(), macBuf, sizeof(macBuf));
+            formatMac6(ap->bssid, macBuf, sizeof(macBuf));
 
-            char lbl[22];
+            char lbl[22] = {0};
             const char* proto = "802.11 Beacon";
             bool realName = false;
-            if (ssid.length() > 0) {
-                sanitizeAsciiLabel(reinterpret_cast<const uint8_t*>(ssid.c_str()), ssid.length(), lbl, sizeof(lbl));
+            if (ap->ssid[0] != 0) {
+                sanitizeAsciiLabel(ap->ssid, sizeof(ap->ssid), lbl, sizeof(lbl));
                 realName = (lbl[0] != '\0');
             }
             if (!realName) {
-                snprintf(lbl, sizeof(lbl), "HIDDEN %s", bsStr.substring(12).c_str());
+                snprintf(lbl, sizeof(lbl), "HIDDEN %02X:%02X", ap->bssid[4], ap->bssid[5]);
                 proto    = "Hidden AP";
                 realName = true;
             }
+
             int freqInt = (ch == 14) ? 2484 : (2407 + static_cast<int>(ch) * 5);
             char bandBuf[24];
             snprintf(bandBuf, sizeof(bandBuf), "CH%d %dM", static_cast<int>(ch), freqInt);
@@ -2185,7 +2286,6 @@ void SensorManager::updateWifi24G(uint32_t nowMs) {
             return;
         }
 
-        // Trigger immediately on boot (!_initialApScanDone) so nearby APs appear within ~1 second!
         if (!_initialApScanDone || (nowMs - _lastWifiTrigMs >= period)) {
             if (_promiscActive) {
                 esp_wifi_set_promiscuous(false);
@@ -2195,7 +2295,9 @@ void SensorManager::updateWifi24G(uint32_t nowMs) {
                 WiFi.mode(WIFI_STA);
                 WiFi.disconnect(false, false);
             }
-            esp_wifi_start();
+            if (!_wifiHwStarted && esp_wifi_start() == ESP_OK) {
+                _wifiHwStarted = true;
+            }
 
             uint32_t maxPerChMs = _initialApScanDone ? 55u : 75u;
             int16_t rc = WiFi.scanNetworks(true, true, (_mods.wifiMode == Wifi24gMode::AP_ONLY),
@@ -2222,52 +2324,73 @@ void SensorManager::updateSubGhz(uint32_t nowMs) {
 
     float centerF   = _filt.subGhzFreqMHz;
     bool  sweepMode = _filt.subGhzSweepMode;
-    float probeFreq = centerF;
-    if (sweepMode) {
-        float offset = (static_cast<int>(_sweepIndex) - 16) * 0.10f;
-        probeFreq = centerF + offset;
+    uint8_t curIdx  = _sweepIndex % 32;
+
+    // Prime the first sweep channel so PLL + AGC have a full 40 ms settling window before reading RSSI
+    if (sweepMode && !_sweepPrimed) {
+        _sweepIndex = 0;
+        float firstFreq = centerF + (-16 * 0.10f);
+        if (_mods.rearCap == RearCapMode::CAP_CC1101_U219 && _cc1101) {
+            _cc1101->setFrequency(firstFreq);
+            applyCC1101BandSwitch(firstFreq);
+            _cc1101->startReceive();
+        } else if (_mods.rearCap == RearCapMode::CAP_LORA1262_U214 && _sx1262) {
+            _sx1262->setFrequency(firstFreq);
+            _sx1262->startReceive();
+        }
+        _sweepPrimed = true;
+        return;
+    }
+    if (!sweepMode) {
+        _sweepPrimed = false;
     }
 
-    float rssi = -110.0f;
+    float probeFreq = sweepMode ? (centerF + (static_cast<int>(curIdx) - 16) * 0.10f) : centerF;
+    float rssi      = -110.0f;
+
+    // 1) Sample settled RSSI (and any received LoRa packet) on the currently tuned frequency
     if (_mods.rearCap == RearCapMode::CAP_CC1101_U219 && _cc1101) {
-        if (sweepMode) {
-            _cc1101->setFrequency(probeFreq);
-            applyCC1101BandSwitch(probeFreq);
-            _cc1101->startReceive();
-            applyCC1101BandSwitch(probeFreq);
-        }
         rssi = _cc1101->getRSSI();
     } else if (_mods.rearCap == RearCapMode::CAP_LORA1262_U214 && _sx1262) {
         if (_sx1262->getPacketLength() > 0) {
             float pktRssi = _sx1262->getRSSI();
             float pktSnr  = _sx1262->getSNR();
             char bandBuf[14], addrBuf[20];
-            snprintf(bandBuf, sizeof(bandBuf), "%.2fMHz", centerF);
-            snprintf(addrBuf, sizeof(addrBuf), "SX1262 %.2fM", centerF);
+            snprintf(bandBuf, sizeof(bandBuf), "%.2fMHz", probeFreq);
+            snprintf(addrBuf, sizeof(addrBuf), "SX1262 %.2fM", probeFreq);
             float distM = rssiToDistanceM(pktRssi, -36.0f);
             if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
             upsertSourceLocked(0x58126200u + static_cast<uint32_t>(centerF * 10),
                                SignalDomain::SUB_GHZ, "LoRa PKT", true,
                                addrBuf, "SX1262 LoRa", bandBuf,
-                               centerF, false, pktRssi, pktSnr, distM, false, 64, 1, false, nowMs);
+                               probeFreq, false, pktRssi, pktSnr, distM, false, 64, 1, false, nowMs);
             if (_stateMutex) xSemaphoreGive(_stateMutex);
-            _sx1262->startReceive();
-        }
-        if (sweepMode) {
-            _sx1262->setFrequency(probeFreq);
-            _sx1262->startReceive();
+            if (!sweepMode) _sx1262->startReceive();
         }
         rssi = _sx1262->getRSSI(false);
     }
 
-    uint8_t idx = _sweepIndex % 32;
-    _subGhzSweepDbm[idx] = static_cast<int8_t>(constrain(static_cast<int>(roundf(rssi)), -120, -20));
-    _sweepIndex = static_cast<uint8_t>((_sweepIndex + 1) % 32);
+    // 2) Pre-tune synthesizer to the next sweep channel so it settles over the next 40 ms
+    uint8_t nextIdx = static_cast<uint8_t>((curIdx + 1u) % 32u);
+    _sweepIndex     = nextIdx;
+    if (sweepMode) {
+        float nextFreq = centerF + (static_cast<int>(nextIdx) - 16) * 0.10f;
+        if (_mods.rearCap == RearCapMode::CAP_CC1101_U219 && _cc1101) {
+            _cc1101->setFrequency(nextFreq);
+            applyCC1101BandSwitch(nextFreq);
+            _cc1101->startReceive();
+        } else if (_mods.rearCap == RearCapMode::CAP_LORA1262_U214 && _sx1262) {
+            _sx1262->setFrequency(nextFreq);
+            _sx1262->startReceive();
+        }
+    }
+
+    _subGhzSweepDbm[curIdx] = static_cast<int8_t>(constrain(static_cast<int>(roundf(rssi)), -120, -20));
 
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     if (_filt.activeDomain == SignalDomain::SUB_GHZ || _filt.activeDomain == SignalDomain::ALL) {
         uint8_t binAmp = static_cast<uint8_t>(constrain(static_cast<int>((rssi + 112.0f) * 1.6f), 2, 100));
-        _env.spectrumBins[idx] = binAmp;
+        _env.spectrumBins[curIdx] = binAmp;
     }
     int8_t sq = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
     if (rssi >= static_cast<float>(sq)) {
@@ -2422,10 +2545,12 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
     if (nowMs - _lastOpticalMs < 110) return;
     _lastOpticalMs = nowMs;
 
-    // Emit 38 kHz 940 nm test burst on BOTH onboard G44 AND Unit IR U002 G2 when enabled
+    // Emit non-blocking RMT 38 kHz 940 nm test burst on onboard G44 AND Unit IR U002 G2 when enabled
     if (_mods.irBeaconTxEnabled) {
         bool useU002Tx = _mods.extIrTxG2Available;
-        g_irIgnoreUntilUs = micros() + 7500u; // Mask local PCB LED crosstalk during TX burst
+        portENTER_CRITICAL(&g_irMux);
+        g_irIgnoreUntilUs = micros() + 7500u; // Mask local PCB LED crosstalk during hardware TX burst
+        portEXIT_CRITICAL(&g_irMux);
         emitIrCarrierBurst38kHz(6000, true, useU002Tx);
     }
 
@@ -2438,7 +2563,6 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
         uint32_t nowUs       = micros();
 
         portENTER_CRITICAL(&g_irMux);
-        // Latch pending frame if idle gap >= 13 ms has elapsed after final mark
         if (!g_irFrameReady && g_irWorkLen >= 3 && g_irLastEdgeUs != 0 &&
             (nowUs - g_irLastEdgeUs >= 13000u)) {
             uint8_t n = g_irWorkLen;
@@ -2489,7 +2613,6 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
                 snprintf(irProto, sizeof(irProto), "IR 38kHz Hold");
             }
 
-            // Optical duty / mark energy -> smooth proximity & equivalent dBm
             float markNorm = constrain(static_cast<float>(windowMark) / 28000.0f, 0.12f, 1.0f);
             float edgeNorm = constrain(static_cast<float>(windowEdges) / 68.0f,   0.12f, 1.0f);
             float norm     = 0.6f * markNorm + 0.4f * edgeNorm;
@@ -2669,9 +2792,8 @@ void SensorManager::evaluateEnvironment(uint32_t nowMs) {
     if (nowMs - _lastEnvEvalMs < 550) return;
     _lastEnvEvalMs = nowMs;
 
-    lockInI2C();
-    int lvl = M5.Power.getBatteryLevel();
-    unlockInI2C();
+    // Poll battery every 5000 ms (cuts M5.In_I2C contention 9x) + check <=8% emergency SD flush
+    pollBatteryAndCheckCritical(nowMs, false);
 
     float targetNf = constrain(static_cast<float>(_latestHwNoiseDbm), -100.0f, -85.0f);
     if (_mods.rearCapOnline && _mods.subGhzEnabled &&
@@ -2690,10 +2812,16 @@ void SensorManager::evaluateEnvironment(uint32_t nowMs) {
         targetNf = constrain(static_cast<float>(sorted[8]), -104.0f, -74.0f);
     }
 
+    uint16_t heapKb   = static_cast<uint16_t>(ESP.getFreeHeap() / 1024u);
+    uint16_t c0StackB = _workerTask
+                            ? static_cast<uint16_t>(min<uint32_t>(uxTaskGetStackHighWaterMark(_workerTask), 65535u))
+                            : 0u;
+
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-    _env.batteryPct    = static_cast<uint8_t>(constrain(lvl, 0, 100));
-    _env.noiseFloorDbm = 0.75f * _env.noiseFloorDbm + 0.25f * targetNf;
-    _env.squelchDbm    = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
+    _env.freeHeapKb      = heapKb;
+    _env.core0StackFreeB = c0StackB;
+    _env.noiseFloorDbm   = 0.75f * _env.noiseFloorDbm + 0.25f * targetNf;
+    _env.squelchDbm      = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
 
     size_t mwCount = 0, subCount = 0, total = 0;
     float maxDbm = -110.0f;
@@ -2771,16 +2899,8 @@ void SensorManager::runAcquisitionStep(uint32_t nowMs) {
     }
 
     if (_mods.scanPaused) {
+        pollBatteryAndCheckCritical(nowMs, false);
         flushSdEventsAndSyncStats(nowMs);
-        if (nowMs - _lastEnvEvalMs >= 1000) {
-            _lastEnvEvalMs = nowMs;
-            lockInI2C();
-            int lvl = M5.Power.getBatteryLevel();
-            unlockInI2C();
-            if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-            _env.batteryPct = static_cast<uint8_t>(constrain(lvl, 0, 100));
-            if (_stateMutex) xSemaphoreGive(_stateMutex);
-        }
         return;
     }
 
@@ -2819,6 +2939,7 @@ bool SensorManager::toggleTargetLock(uint32_t uid) {
         }
     }
     if (_stateMutex) xSemaphoreGive(_stateMutex);
+    if (nowLocked) enqueueAudioCue(AudioCue::LOCK_ON);
     return nowLocked;
 }
 
@@ -2844,6 +2965,24 @@ bool SensorManager::consumeSdDumpResult(bool& outSuccess, uint16_t& outSessionId
     }
     if (_stateMutex) xSemaphoreGive(_stateMutex);
     return ready;
+}
+
+bool SensorManager::consumeImuCalibResult(bool& outSuccess) {
+    bool ready = false;
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    if (_imuCalibResultReady) {
+        ready                = true;
+        outSuccess           = _imuCalibResultOk;
+        _imuCalibResultReady = false;
+    }
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
+    return ready;
+}
+
+bool SensorManager::consumeCriticalBatteryAlert() {
+    if (!_critBatAlertReady) return false;
+    _critBatAlertReady = false;
+    return true;
 }
 
 bool SensorManager::isDomainScannable(SignalDomain d) const {
@@ -2946,6 +3085,7 @@ void SensorManager::cycleWifiMode() {
     uint8_t next = (static_cast<uint8_t>(_mods.wifiMode) + 1) % 3;
     _mods.wifiMode     = static_cast<Wifi24gMode>(next);
     _initialApScanDone = false;
+    markPrefsDirty();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
     _pendingWifiSync = true;
 }
@@ -2954,6 +3094,7 @@ void SensorManager::toggleAutoSquelch() {
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     _filt.autoSquelch = !_filt.autoSquelch;
     _env.squelchDbm   = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
+    markPrefsDirty();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
 }
 
@@ -2965,6 +3106,7 @@ void SensorManager::adjustSquelch(int dir) {
         _filt.rssiThresholdDbm = static_cast<int8_t>(constrain(static_cast<int>(_filt.rssiThresholdDbm) + dir * 3, -105, -45));
     }
     _env.squelchDbm = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
+    markPrefsDirty();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
 }
 
@@ -2981,6 +3123,7 @@ void SensorManager::adjustWifiChannel(int dir) {
 void SensorManager::adjustPathLoss(int dir) {
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     _filt.pathLossExponent = constrain(_filt.pathLossExponent + dir * 0.2f, 1.8f, 3.8f);
+    markPrefsDirty();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
 }
 
@@ -2989,6 +3132,27 @@ void SensorManager::toggleSubGhzSweep() {
     _filt.subGhzSweepMode = !_filt.subGhzSweepMode;
     if (_stateMutex) xSemaphoreGive(_stateMutex);
     _pendingFreqSync = true;
+}
+
+SourceSortMode SensorManager::cycleSortMode() {
+    SourceSortMode nextMode = SourceSortMode::DISTANCE;
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    uint8_t next  = (static_cast<uint8_t>(_filt.sortMode) + 1u) % static_cast<uint8_t>(SourceSortMode::COUNT);
+    _filt.sortMode = static_cast<SourceSortMode>(next);
+    nextMode       = _filt.sortMode;
+    markPrefsDirty();
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
+    return nextMode;
+}
+
+uint8_t SensorManager::cycleBrightness() {
+    uint8_t idx = 2;
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    _mods.brightnessIdx = static_cast<uint8_t>((_mods.brightnessIdx + 1u) % 4u);
+    idx                 = _mods.brightnessIdx;
+    markPrefsDirty();
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
+    return UiTheme::kBrightnessLevels[idx];
 }
 
 void SensorManager::setScanPaused(bool paused) {
@@ -3001,71 +3165,77 @@ void SensorManager::setScanPaused(bool paused) {
 }
 
 void SensorManager::toggleModuleById(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(ModuleId::COUNT)) return;
+    toggleModule(static_cast<ModuleId>(idx));
+}
+
+void SensorManager::toggleModule(ModuleId id) {
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
-    switch (idx) {
-        case 0: {
-            uint8_t next = (static_cast<uint8_t>(_mods.rearCap) + 1) % 3;
+    switch (id) {
+        case ModuleId::REAR_CAP: {
+            uint8_t next      = (static_cast<uint8_t>(_mods.rearCap) + 1) % 3;
             _pendingCapMode   = static_cast<RearCapMode>(next);
             _pendingCapChange = true;
             break;
         }
-        case 1:
+        case ModuleId::WIFI_2G4:
             _mods.wifi24gEnabled = !_mods.wifi24gEnabled;
             if (_mods.wifi24gEnabled) _initialApScanDone = false;
             syncActiveDomain();
             _pendingWifiSync = true;
             break;
-        case 2:
+        case ModuleId::BLE_5:
             _mods.ble24gEnabled = !_mods.ble24gEnabled;
             syncActiveDomain();
             _pendingBleSync  = true;
             _pendingWifiSync = true;
             break;
-        case 3:
+        case ModuleId::MEMS_MIC:
             if (_mods.micOnline) {
                 _mods.acousticMicEnabled = !_mods.acousticMicEnabled;
                 if (_mods.acousticMicEnabled) _mods.audioClickEnabled = false;
                 syncActiveDomain();
+                markPrefsDirty();
                 _pendingAudioSync = true;
             }
             break;
-        case 4:
+        case ModuleId::IMU_COMPASS:
             if (_mods.imuOnline) _mods.imuCompassEnabled = !_mods.imuCompassEnabled;
             break;
-        case 5:
+        case ModuleId::SUB_GHZ:
             if (_mods.rearCapOnline) {
                 _mods.subGhzEnabled = !_mods.subGhzEnabled;
                 syncActiveDomain();
             }
             break;
-        case 6:
+        case ModuleId::NFC_13M:
             if (_mods.nfcOnline) {
                 _mods.nfc13mEnabled = !_mods.nfc13mEnabled;
                 syncActiveDomain();
             }
             break;
-        case 7:
+        case ModuleId::GNSS_L1:
             if (_mods.rearCap == RearCapMode::CAP_LORA1262_U214) {
                 _mods.gnssEnabled = !_mods.gnssEnabled;
                 syncActiveDomain();
             }
             break;
-        case 8:
+        case ModuleId::RADAR_24G:
             if (_mods.rearCap != RearCapMode::CAP_LORA1262_U214) {
                 _mods.extMw24gEnabled = !_mods.extMw24gEnabled;
                 syncActiveDomain();
                 _pendingGroveReconf = true;
             }
             break;
-        case 9:
+        case ModuleId::UNIT_IR_U002:
             _mods.extIrRxEnabled = !_mods.extIrRxEnabled;
             syncActiveDomain();
             _pendingGroveReconf = true;
             break;
-        case 10:
+        case ModuleId::IR_BEACON_TX:
             _mods.irBeaconTxEnabled = !_mods.irBeaconTxEnabled;
             break;
-        case 11:
+        case ModuleId::UV_SENSOR:
             if (_mods.extUvI2cOnline) {
                 _mods.extUvEnabled       = !_mods.extUvEnabled;
                 _mods.extUvAnalogEnabled = false;
@@ -3077,14 +3247,17 @@ void SensorManager::toggleModuleById(int idx) {
             syncActiveDomain();
             _pendingGroveReconf = true;
             break;
-        case 12:
+        case ModuleId::AUDIO_SONAR:
             _mods.audioClickEnabled = !_mods.audioClickEnabled;
             syncActiveDomain();
+            markPrefsDirty();
             _pendingAudioSync = true;
             break;
-        case 13:
+        case ModuleId::SD_LOGGER:
             _mods.sdLoggingEnabled = !_mods.sdLoggingEnabled;
+            if (!_mods.sdLoggingEnabled) _mods.sdCardError = false;
             if (_mods.sdLoggingEnabled) _pendingSdRemount = true;
+            markPrefsDirty();
             break;
         default: break;
     }
@@ -3115,6 +3288,7 @@ void SensorManager::selectSubGhzPreset(SubGhzPreset preset) {
         case SubGhzPreset::BAND_915: _filt.subGhzFreqMHz = 915.00f; break;
         default: break;
     }
+    markPrefsDirty();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
 
     if (_workerTask == nullptr) {
@@ -3148,10 +3322,12 @@ void SensorManager::cycleRadarRange() {
     else if (_filt.radarMaxRangeM < 8.0f)  _filt.radarMaxRangeM = 15.0f;
     else if (_filt.radarMaxRangeM < 25.0f) _filt.radarMaxRangeM = 50.0f;
     else                                   _filt.radarMaxRangeM = 2.0f;
+    markPrefsDirty();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
 }
 
-size_t SensorManager::getFilteredSources(const SignalSource* outList[], size_t maxCount) const {
+size_t SensorManager::getFilteredSources(const SignalSource* outList[], size_t maxCount,
+                                         SourceSortMode sortOrder) const {
     size_t n = 0;
     int8_t sq = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
     for (size_t i = 0; i < MAX_SOURCES && n < maxCount; ++i) {
@@ -3167,10 +3343,21 @@ size_t SensorManager::getFilteredSources(const SignalSource* outList[], size_t m
         }
         outList[n++] = &s;
     }
+
+    auto comesAfter = [sortOrder](const SignalSource* prev, const SignalSource* key) -> bool {
+        if (sortOrder == SourceSortMode::STRENGTH_DBM) {
+            return prev->strengthDbm < key->strengthDbm; // Descending RSSI (strongest first)
+        }
+        if (sortOrder == SourceSortMode::RECENT) {
+            return prev->lastSeenMs < key->lastSeenMs;   // Descending timestamp (most recent first)
+        }
+        return prev->distanceM > key->distanceM;         // Ascending distance (closest first)
+    };
+
     for (size_t i = 1; i < n; ++i) {
         const SignalSource* key = outList[i];
         size_t j = i;
-        while (j > 0 && outList[j - 1]->distanceM > key->distanceM) {
+        while (j > 0 && comesAfter(outList[j - 1], key)) {
             outList[j] = outList[j - 1];
             --j;
         }
@@ -3181,13 +3368,14 @@ size_t SensorManager::getFilteredSources(const SignalSource* outList[], size_t m
 
 void SensorManager::getUiSnapshot(ModuleConfig& outMods, FilterConfig& outFilt,
                                   EnvironmentState& outEnv, SignalSource outSources[],
-                                  size_t& outFilteredCount) const {
+                                  size_t& outFilteredCount, bool useListSortMode) const {
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     outMods = _mods;
     outFilt = _filt;
     outEnv  = _env;
     const SignalSource* ptrs[MAX_SOURCES];
-    size_t n = getFilteredSources(ptrs, MAX_SOURCES);
+    SourceSortMode order = useListSortMode ? _filt.sortMode : SourceSortMode::DISTANCE;
+    size_t n = getFilteredSources(ptrs, MAX_SOURCES, order);
     for (size_t i = 0; i < n; ++i) {
         outSources[i] = *ptrs[i];
     }

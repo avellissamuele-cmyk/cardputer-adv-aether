@@ -69,9 +69,11 @@ Selezionando una sorgente con `;` / `.` in **`1:RADAR`** o **`4:LISTA`** e preme
 | `P` | Cicla i preset Sub-GHz (`315` / `433.92` / `868.35` / `915 MHz`) |
 | `,` `/` (anche tenuti premuti) | Sotto-pagine Ispettore/Manuale, canale Wi-Fi (`HOP`/`LOCK`), sintonia RF o parametri |
 | `R` | Scala distanza radar (`2m` / `5m` / `15m` / `50m`) |
-| `S` | Pausa / Riprendi acquisizione in tempo reale |
-| `Z` | Azzera bussola (`0°`) **e ricalibra il bias 3D del giroscopio `BMI270`** |
-| `M` | Attiva/disattiva click acustico Geiger/Sonar su speaker `ES8311` |
+| `O` | Cicla l'ordinamento in `4:LISTA` (**`DISTANZA`** → **`POTENZA`** → **`RECENTI`**) |
+| `V` | Regola la luminosità del display LCD (`4` livelli + auto-dimming dopo `45 s`) |
+| `S` | Pausa / Riprendi acquisizione in tempo reale (spegne modem 2.4G e riduce FPS) |
+| `Z` | Azzera bussola (`0°`) **e ricalibra in background il bias 3D del giroscopio `BMI270`** |
+| `M` | Attiva/disattiva click acustico Geiger/Sonar e conferme su speaker `ES8311` |
 | `A` | Riesegue il rilevamento automatico di Cap, **`Unit IR U002`**, **microSD** e **tara NFC** |
 | `C` | Pulisce la lista live a schermo (le sorgenti restano archiviate nel catalogo microSD) |
 
