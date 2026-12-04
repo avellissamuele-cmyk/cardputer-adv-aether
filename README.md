@@ -26,6 +26,10 @@ All'avvio (e premendo `A`), se è inserita una scheda microSD (FAT32), il firmwa
 2. **`SESS_XXXX_SUMMARY.txt` & `SESS_XXXX_SUMMARY.csv` — Catalogo Unico & Report Leggibile**:
    - Conserva fino a **96 sorgenti uniche per sessione** (anche dopo che sono uscite dall'orizzonte visivo live, contrassegnandole come `[ATTIVA]` o `[SCADUTA]` così nessuna rilevazione del sopralluogo va persa).
    - Aggiornato in automatico ogni **24 secondi** e forzabile in qualsiasi istante premendo il tasto **`D`** (con conferma visiva su schermo).
+3. **Export Automatico GIS & Wardriving (`WIGLE.csv` + `MAP.geojson` + `MAP.kml`) con `Cap LoRa-1262 + GNSS (U214)`**:
+   - Quando è attivo il modulo posteriore **`Cap LoRa-1262 + GNSS (SKU: U214)`** e viene acquisito il fix satellitare, il logger genera e aggiorna automaticamente:
+     - **`SESS_XXXX_WIGLE.csv`**: formato ufficiale **`WigleWifi-1.4`** per Access Point 802.11 (`AuthMode` reale WPA2/WPA3/WPA/WEP/Open) e beacon BLE 5.0 con latitudine, longitudine, altitudine e accuratezza HDOP.
+     - **`SESS_XXXX_MAP.geojson`** (`RFC 7946`) e **`SESS_XXXX_MAP.kml`** (`OGC KML 2.2`): traccia del percorso GNSS (`LineString`) + segnaposto colorati per dominio ancorati alle coordinate di **massima potenza ricevuta (punto di massimo avvicinamento)**, apribili direttamente in Google Earth, QGIS o `geojson.io`.
 
 ---
 
@@ -60,7 +64,9 @@ Selezionando una sorgente con `;` / `.` in **`1:RADAR`** o **`4:LISTA`** e preme
 | `H` / `?` | Apre/chiude il **Manuale Operativo a 5 Capitoli** (`, /` capitoli, `; .` scorri) |
 | `TAB` oppure `1` `2` `3` `4` | Naviga tra **`1:RADAR`**, **`2:SPETTRO`**, **`3:MODULI`**, **`4:LISTA`** |
 | `;` `.` + `INVIO` | Seleziona una sorgente e apre la **Scheda Dedicata Sorgente** (`1:RADAR` e `4:LISTA`) |
-| `D` | **Salva istantaneamente** snapshot `TIMELINE.csv` e report `SUMMARY.txt`/`.csv` su microSD |
+| `D` | **Salva istantaneamente** snapshot `TIMELINE.csv`, `SUMMARY.txt`/`.csv` e mappe GIS/WiGLE su microSD |
+| `K` | **Blackout / Pocket Logger**: spegne display `ST7789V2` (`SLPIN` + `G38=0`), audio e blocca tasti accidentali mantenendo attivi RF/GNSS e log SD (`K` o `G0` per risvegliare) |
+| `T` | **Waterfall Spettrale 2D** (`Tempo × Frequenza` in `2:SPETTRO`): alterna vista Compatta (`22` righe + parametri) ed Estesa (`48` righe, `6.0 s` di storia) |
 | `L` | Attiva/disattiva il **Target Lock / Homing** (Radar + Sonar dedicati sulla sorgente) |
 | `B` oppure tasto fisico `G0` | Cicla il filtro tra le sole bande fisicamente attive/rilevate |
 | `` ` `` (`ESC`) / `BACKSPACE` | Chiude la Scheda Sorgente / Manuale, oppure ripristina il filtro su **`TUTTE`** |
@@ -71,11 +77,11 @@ Selezionando una sorgente con `;` / `.` in **`1:RADAR`** o **`4:LISTA`** e preme
 | `R` | Scala distanza radar (`2m` / `5m` / `15m` / `50m`) |
 | `O` | Cicla l'ordinamento in `4:LISTA` (**`DISTANZA`** → **`POTENZA`** → **`RECENTI`**) |
 | `V` | Regola la luminosità del display LCD (`4` livelli + auto-dimming dopo `45 s`) |
-| `S` | Pausa / Riprendi acquisizione in tempo reale (spegne modem 2.4G e riduce FPS) |
+| `S` | Pausa / Riprendi acquisizione in tempo reale (spegne modem 2.4G e congela il Waterfall) |
 | `Z` | Azzera bussola (`0°`) **e ricalibra in background il bias 3D del giroscopio `BMI270`** |
 | `M` | Attiva/disattiva click acustico Geiger/Sonar e conferme su speaker `ES8311` |
 | `A` | Riesegue il rilevamento automatico di Cap, **`Unit IR U002`**, **microSD** e **tara NFC** |
-| `C` | Pulisce la lista live a schermo (le sorgenti restano archiviate nel catalogo microSD) |
+| `C` | Pulisce la lista live e il Waterfall a schermo (le sorgenti restano nel catalogo microSD) |
 
 ---
 

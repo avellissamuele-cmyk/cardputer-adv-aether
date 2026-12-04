@@ -16,7 +16,7 @@ struct PersistedPrefs {
     uint8_t  sdLoggingEnabled;  // 0 or 1
     uint8_t  brightnessIdx;     // 0..3
     uint8_t  sortMode;          // SourceSortMode (0..2)
-    uint8_t  reserved;
+    uint8_t  waterfallExpanded; // 0 or 1 ('T' in 2:SPETTRO)
     float    pathLossExponent;  // 1.8..3.8
     float    radarMaxRangeM;    // 2.0, 5.0, 15.0, 50.0
     uint32_t crc32;

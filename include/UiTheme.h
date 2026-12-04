@@ -51,4 +51,40 @@ constexpr uint8_t  kBrightnessLevels[4] = {48, 115, 195, 255};
 constexpr uint8_t  kAutoDimBrightness   = 26;
 constexpr uint32_t kAutoDimTimeoutMs    = 45000u;
 
+// Fast integer-interpolated 5-stop RGB565 thermal/RF spectrogram LUT for 2D Waterfall (val: 0..100)
+inline uint16_t waterfallColor(uint8_t val) {
+    if (val <= 5u) {
+        return rgb565(8, 12, 22);
+    }
+    if (val > 100u) val = 100u;
+
+    uint8_t r = 0, g = 0, b = 0;
+    if (val <= 28u) {
+        // 6..28: Deep Navy -> Cobalt Blue
+        uint16_t t = static_cast<uint16_t>(val - 6u) * 255u / 22u;
+        r = static_cast<uint8_t>(10u + (20u * t) / 255u);
+        g = static_cast<uint8_t>(24u + (86u * t) / 255u);
+        b = static_cast<uint8_t>(68u + (148u * t) / 255u);
+    } else if (val <= 54u) {
+        // 29..54: Cobalt Blue -> Cyan / Emerald
+        uint16_t t = static_cast<uint16_t>(val - 28u) * 255u / 26u;
+        r = static_cast<uint8_t>(30u + (22u * t) / 255u);
+        g = static_cast<uint8_t>(110u + (108u * t) / 255u);
+        b = static_cast<uint8_t>(216u - (76u * t) / 255u);
+    } else if (val <= 80u) {
+        // 55..80: Emerald -> Gold / Amber
+        uint16_t t = static_cast<uint16_t>(val - 54u) * 255u / 26u;
+        r = static_cast<uint8_t>(52u + (200u * t) / 255u);
+        g = static_cast<uint8_t>(218u - (48u * t) / 255u);
+        b = static_cast<uint8_t>(140u - (108u * t) / 255u);
+    } else {
+        // 81..100: Amber -> Crimson / White-Hot Peak
+        uint16_t t = static_cast<uint16_t>(val - 80u) * 255u / 20u;
+        r = 252u;
+        g = static_cast<uint8_t>(170u - (86u * t) / 255u + (t > 160u ? (t - 160u) : 0u));
+        b = static_cast<uint8_t>(32u + (188u * t) / 255u);
+    }
+    return rgb565(r, g, b);
+}
+
 } // namespace UiTheme

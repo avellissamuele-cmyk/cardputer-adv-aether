@@ -188,17 +188,23 @@ void onWifiPromiscuousPacket(void* buf, wifi_promiscuous_pkt_type_t type) {
     char macStr[20] = {0};
     formatMac6(ta, macStr, sizeof(macStr));
 
-    char   lbl[22]      = {0};
-    char   proto[16]    = {0};
-    bool   hasRealName  = false;
-    bool   highRateCand = false;
-    int8_t refRssiAt1m  = -45;
+    char          lbl[22]      = {0};
+    char          proto[16]    = {0};
+    bool          hasRealName  = false;
+    bool          highRateCand = false;
+    int8_t        refRssiAt1m  = -45;
+    WigleAuthType wigleAuth    = WigleAuthType::NONE;
 
     if (ftype == 0) {
         // --- MANAGEMENT FRAMES ---
         if (subtype == 8 || subtype == 5) {
             refRssiAt1m = -44;
             snprintf(proto, sizeof(proto), "%s", (subtype == 8) ? "802.11 Beacon" : "Probe Resp");
+            uint16_t capInfo = (slen >= 36)
+                                   ? (static_cast<uint16_t>(p[34]) | (static_cast<uint16_t>(p[35]) << 8))
+                                   : 0u;
+            wigleAuth = ((capInfo & 0x0010u) != 0u) ? WigleAuthType::WIFI_WEP : WigleAuthType::WIFI_OPEN;
+
             int maxOff = static_cast<int>(slen) - 4;
             if (maxOff > 224) maxOff = 224;
             int pos = 36;
@@ -219,11 +225,28 @@ void onWifiPromiscuousPacket(void* buf, wifi_promiscuous_pkt_type_t type) {
                     }
                 } else if (tag == 3 && len == 1 && p[pos + 2] >= 1 && p[pos + 2] <= 14) {
                     ch = p[pos + 2];
+                } else if (tag == 48 && len >= 2) {
+                    // RSN Information Element (WPA2 / WPA3 / Enterprise)
+                    wigleAuth = WigleAuthType::WIFI_WPA2_PSK;
+                    const uint8_t* rsn = p + pos + 2;
+                    for (uint8_t k = 0; k + 4 <= len; ++k) {
+                        if (rsn[k] == 0x00 && rsn[k + 1] == 0x0F && rsn[k + 2] == 0xAC) {
+                            if (rsn[k + 3] == 0x08 || rsn[k + 3] == 0x12) {
+                                wigleAuth = WigleAuthType::WIFI_WPA3_SAE;
+                            } else if (rsn[k + 3] == 0x01 || rsn[k + 3] == 0x05) {
+                                wigleAuth = WigleAuthType::WIFI_WPA2_ENT;
+                            }
+                        }
+                    }
                 } else if (tag == 221 && len >= 4) {
                     const uint8_t* oui = p + pos + 2;
-                    if ((oui[0] == 0x60 && oui[1] == 0x60 && oui[2] == 0x1F) ||
-                        (oui[0] == 0xFA && oui[1] == 0x0B && oui[2] == 0xBC) ||
-                        (oui[0] == 0x90 && oui[1] == 0x3A && oui[2] == 0xE6)) {
+                    if (oui[0] == 0x00 && oui[1] == 0x50 && oui[2] == 0xF2 && oui[3] == 0x01) {
+                        if (wigleAuth == WigleAuthType::WIFI_WEP || wigleAuth == WigleAuthType::WIFI_OPEN) {
+                            wigleAuth = WigleAuthType::WIFI_WPA_PSK;
+                        }
+                    } else if ((oui[0] == 0x60 && oui[1] == 0x60 && oui[2] == 0x1F) ||
+                               (oui[0] == 0xFA && oui[1] == 0x0B && oui[2] == 0xBC) ||
+                               (oui[0] == 0x90 && oui[1] == 0x3A && oui[2] == 0xE6)) {
                         snprintf(lbl, sizeof(lbl), "DRONE %02X:%02X", ta[4], ta[5]);
                         snprintf(proto, sizeof(proto), "Drone OUI");
                         hasRealName = true;
@@ -313,7 +336,7 @@ void onWifiPromiscuousPacket(void* buf, wifi_promiscuous_pkt_type_t type) {
     uint32_t uid  = fnv1aBytes(ta, 6);
     g_activeMgr->pushRfCallbackEvent(uid, SignalDomain::MW_2G4, lbl, hasRealName,
                                      macStr, proto, ch, freqMHz, rssi, refRssiAt1m,
-                                     nf, slen, highRateCand);
+                                     nf, slen, highRateCand, wigleAuth);
 }
 
 // ============================================================================
@@ -327,7 +350,7 @@ public:
         int8_t rssi  = dev->getRSSI();
         int8_t ref1m = -53;
 
-        //NimBLE stores BLE MAC bytes in inverse little-endian order: val[5]..val[0]
+        // NimBLE stores BLE MAC bytes in inverse little-endian order: val[5]..val[0]
         const uint8_t* rawVal = dev->getAddress().getVal();
         if (!rawVal) return;
         const uint8_t macBytes[6] = {
@@ -426,7 +449,8 @@ public:
 
         uint16_t advBytes = static_cast<uint16_t>(adLen > 0 ? adLen : 38u);
         g_activeMgr->pushRfCallbackEvent(uid, SignalDomain::MW_2G4, lbl, hasRealName,
-                                         macStr, proto, 0, 2440.0f, rssi, ref1m, 0, advBytes, false);
+                                         macStr, proto, 0, 2440.0f, rssi, ref1m, 0, advBytes, false,
+                                         WigleAuthType::BLE_ADV);
     }
 
     void onScanEnd(const NimBLEScanResults& /*results*/, int /*reason*/) override {
@@ -473,7 +497,7 @@ void SensorManager::markPrefsDirty() {
 }
 
 void SensorManager::enqueueAudioCue(AudioCue cue) {
-    if (_mods.audioClickEnabled && _spkActive.load(std::memory_order_relaxed)) {
+    if (_mods.audioClickEnabled && !_mods.blackoutMode && _spkActive.load(std::memory_order_relaxed)) {
         _pendingAudioCue.store(static_cast<uint8_t>(cue), std::memory_order_release);
     }
 }
@@ -542,7 +566,8 @@ void SensorManager::pushRfCallbackEvent(uint32_t uid, SignalDomain dom, const ch
                                         bool hasRealName, const char* addrStr, const char* protoStr,
                                         uint8_t channel, float freqMHz, int8_t rssiDbm,
                                         int8_t refRssiAt1m, int8_t hwNoiseFloorDbm,
-                                        uint16_t pktBytes, bool isHighRateCandidate) {
+                                        uint16_t pktBytes, bool isHighRateCandidate,
+                                        WigleAuthType wigleAuth) {
     uint32_t nowMs = millis();
     if (channel > 0) {
         _wifiPktCounter = _wifiPktCounter + 1;
@@ -562,6 +587,7 @@ void SensorManager::pushRfCallbackEvent(uint32_t uid, SignalDomain dom, const ch
             ev.pktBytes = (sumB > 65000u) ? 65000u : static_cast<uint16_t>(sumB);
             if (ev.pktCount < 65000u) ++ev.pktCount;
             if (isHighRateCandidate) ev.highRateCandidate = true;
+            if (wigleAuth != WigleAuthType::NONE) ev.wigleAuth = wigleAuth;
             if (channel > 0) {
                 ev.channel = channel;
                 ev.freqMHz = freqMHz;
@@ -589,6 +615,7 @@ void SensorManager::pushRfCallbackEvent(uint32_t uid, SignalDomain dom, const ch
     RfRingEvent& slot      = _rfRing[_rfHead];
     slot.uid               = uid;
     slot.domain            = dom;
+    slot.wigleAuth         = wigleAuth;
     slot.hasRealName       = hasRealName;
     slot.highRateCandidate = isHighRateCandidate;
     slot.channel           = channel;
@@ -717,6 +744,7 @@ void SensorManager::syncSdStatsLocked() {
     _env.sdSessionId     = _sdLogger.sessionId();
     _env.sdLoggedRows    = _sdLogger.loggedRows();
     _env.sdUniqueSources = _sdLogger.uniqueCount();
+    _env.sdGeoPoints     = _sdLogger.geoPointCount();
     _env.sdLastWriteMs   = _sdLogger.lastWriteMs();
 }
 
@@ -1001,6 +1029,13 @@ void SensorManager::updateImuHeading(uint32_t nowMs) {
 
 void SensorManager::updateCore1(uint32_t nowMs) {
     serviceKeyboardWatchdog(nowMs);
+
+    // In Blackout / Pocket Logger mode ('K'), suspend 110 Hz BMI270 I2C reads and speaker output
+    if (_mods.blackoutMode) {
+        _pendingAudioCue.store(0, std::memory_order_relaxed);
+        return;
+    }
+
     updateImuHeading(nowMs);
 
     if (!_mods.audioClickEnabled || !_spkActive.load(std::memory_order_acquire)) {
@@ -1178,7 +1213,7 @@ void SensorManager::syncBleEngine() {
 }
 
 void SensorManager::syncAudioCodecRoute() {
-    bool wantSpk = _mods.audioClickEnabled;
+    bool wantSpk = _mods.audioClickEnabled && !_mods.blackoutMode;
     bool wantMic = (!wantSpk) && _mods.acousticMicEnabled && _mods.micOnline && !_mods.scanPaused;
 
     lockInI2C();
@@ -1196,7 +1231,10 @@ void SensorManager::syncAudioCodecRoute() {
             M5.Mic.end();
             _micCapturing = false;
         }
-        if (wantSpk && !_spkActive.load(std::memory_order_relaxed)) {
+        if (!wantSpk && _spkActive.load(std::memory_order_relaxed)) {
+            _spkActive.store(false, std::memory_order_release);
+            M5Cardputer.Speaker.end();
+        } else if (wantSpk && !_spkActive.load(std::memory_order_relaxed)) {
             M5Cardputer.Speaker.begin();
             M5Cardputer.Speaker.setVolume(64);
             _spkActive.store(true, std::memory_order_release);
@@ -1881,7 +1919,8 @@ void SensorManager::upsertSourceLocked(uint32_t uid, SignalDomain domain,
                                        const char* bandText, float freqOrWave, bool isOpticalNm,
                                        float strengthDbm, float rawMetric, float estDistanceM,
                                        bool directionalLock, uint16_t pktBytes, uint16_t pktCount,
-                                       bool highRateCand, uint32_t nowMs) {
+                                       bool highRateCand, uint32_t nowMs,
+                                       WigleAuthType wigleAuth, uint8_t channel) {
     int slot = -1;
     int oldestSlot = 0;
     uint32_t oldestMs = UINT32_MAX;
@@ -1914,6 +1953,8 @@ void SensorManager::upsertSourceLocked(uint32_t uid, SignalDomain domain,
 
     if (isNew) {
         s.labelLocked      = false;
+        s.wigleAuth        = wigleAuth;
+        s.channel          = channel;
         s.sectorMask       = 0;
         s.lobeConfidence   = directionalLock ? 95 : 10;
         s.peakDbm          = strengthDbm;
@@ -1930,6 +1971,8 @@ void SensorManager::upsertSourceLocked(uint32_t uid, SignalDomain domain,
         for (int k = 0; k < 16; ++k) s.sectorDbm[k] = -127;
         for (uint8_t h = 0; h < SignalSource::HISTORY_LEN; ++h) s.rssiHistory[h] = -127;
     } else {
+        if (wigleAuth != WigleAuthType::NONE) s.wigleAuth = wigleAuth;
+        if (channel > 0) s.channel = channel;
         s.packetCount += (pktCount > 0) ? pktCount : 1;
         if (strengthDbm > s.peakDbm) s.peakDbm = strengthDbm;
         if (strengthDbm < s.minDbm)  s.minDbm  = strengthDbm;
@@ -2005,6 +2048,7 @@ void SensorManager::upsertSourceLocked(uint32_t uid, SignalDomain domain,
     bool newCode = false;
     _sdLogger.observeSource(s, _env, nowMs, newUid, newCode);
     _env.sdUniqueSources = _sdLogger.uniqueCount();
+    _env.sdGeoPoints     = _sdLogger.geoPointCount();
     if (newCode && domain == SignalDomain::INFRARED) {
         queueSdEventLocked("IR_CODE", s);
         enqueueAudioCue(AudioCue::IR_DECODED);
@@ -2083,7 +2127,8 @@ void SensorManager::flushSdEventsAndSyncStats(uint32_t nowMs) {
 
         if (!hasEv) break;
         if (modSnap.sdLoggingEnabled && _sdLogger.isOnline()) {
-            if (!_sdLogger.logEventRow(ev.tag, ev.src, envSnap, modSnap, nowMs)) {
+            bool ok = _sdLogger.logEventRow(ev.tag, ev.src, envSnap, modSnap, nowMs);
+            if (!ok || SdLogger::isCapGnssActive(modSnap)) {
                 if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
                 syncSdStatsLocked();
                 if (_stateMutex) xSemaphoreGive(_stateMutex);
@@ -2152,7 +2197,8 @@ void SensorManager::drainRfEventRing(uint32_t nowMs) {
                                ev.address, ev.proto, bandBuf,
                                ev.freqMHz, false, static_cast<float>(ev.rssiDbm),
                                static_cast<float>(ev.channel), distM, false,
-                               ev.pktBytes, ev.pktCount, ev.highRateCandidate, nowMs);
+                               ev.pktBytes, ev.pktCount, ev.highRateCandidate, nowMs,
+                               ev.wigleAuth, ev.channel);
 
             if (_filt.activeDomain == SignalDomain::MW_2G4 ||
                 (_filt.activeDomain == SignalDomain::ALL && !_mods.rearCapOnline)) {
@@ -2223,6 +2269,17 @@ void SensorManager::updateWifi24G(uint32_t nowMs) {
             if (_filt.wifiChannelFilter != 0 && ch != _filt.wifiChannelFilter) continue;
             if (rssi < sq) continue;
 
+            WigleAuthType apAuth = WigleAuthType::WIFI_WPA2_PSK;
+            switch (ap->authmode) {
+                case WIFI_AUTH_OPEN:            apAuth = WigleAuthType::WIFI_OPEN;     break;
+                case WIFI_AUTH_WEP:             apAuth = WigleAuthType::WIFI_WEP;      break;
+                case WIFI_AUTH_WPA_PSK:         apAuth = WigleAuthType::WIFI_WPA_PSK;  break;
+                case WIFI_AUTH_WPA2_ENTERPRISE: apAuth = WigleAuthType::WIFI_WPA2_ENT; break;
+                case WIFI_AUTH_WPA3_PSK:
+                case WIFI_AUTH_WPA2_WPA3_PSK:   apAuth = WigleAuthType::WIFI_WPA3_SAE; break;
+                default:                        apAuth = WigleAuthType::WIFI_WPA2_PSK; break;
+            }
+
             uint32_t uid = fnv1aBytes(ap->bssid, 6);
             char macBuf[20] = {0};
             formatMac6(ap->bssid, macBuf, sizeof(macBuf));
@@ -2248,7 +2305,8 @@ void SensorManager::updateWifi24G(uint32_t nowMs) {
             upsertSourceLocked(uid, SignalDomain::MW_2G4, lbl, realName,
                                macBuf, proto, bandBuf,
                                static_cast<float>(freqInt), false, static_cast<float>(rssi),
-                               static_cast<float>(ch), distM, false, 128, 1, false, nowMs);
+                               static_cast<float>(ch), distM, false, 128, 1, false, nowMs,
+                               apAuth, static_cast<uint8_t>(ch));
 
             if (_filt.activeDomain == SignalDomain::MW_2G4 ||
                 (_filt.activeDomain == SignalDomain::ALL && !_mods.rearCapOnline)) {
@@ -2390,7 +2448,12 @@ void SensorManager::updateSubGhz(uint32_t nowMs) {
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     if (_filt.activeDomain == SignalDomain::SUB_GHZ || _filt.activeDomain == SignalDomain::ALL) {
         uint8_t binAmp = static_cast<uint8_t>(constrain(static_cast<int>((rssi + 112.0f) * 1.6f), 2, 100));
-        _env.spectrumBins[curIdx] = binAmp;
+        if (sweepMode) {
+            _env.spectrumBins[curIdx] = binAmp;
+        } else {
+            _env.spectrumBins[15] = max(_env.spectrumBins[15], binAmp);
+            _env.spectrumBins[16] = max(_env.spectrumBins[16], binAmp);
+        }
     }
     int8_t sq = _filt.effectiveSquelchDbm(_env.noiseFloorDbm);
     if (rssi >= static_cast<float>(sq)) {
@@ -2420,6 +2483,13 @@ void SensorManager::updateNfc13M(uint32_t nowMs) {
 
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     _env.nfcLiveAmp = amp;
+    if (_filt.activeDomain == SignalDomain::NFC_HF && adiff >= 2) {
+        uint8_t nfcAmp = static_cast<uint8_t>(constrain(adiff * 3 + 8, 6, 100));
+        _env.spectrumBins[15] = max(_env.spectrumBins[15], nfcAmp);
+        _env.spectrumBins[16] = max(_env.spectrumBins[16], nfcAmp);
+        _env.spectrumBins[14] = max<uint8_t>(_env.spectrumBins[14], nfcAmp / 2u);
+        _env.spectrumBins[17] = max<uint8_t>(_env.spectrumBins[17], nfcAmp / 2u);
+    }
     if (adiff >= static_cast<int>(_mods.nfcThresholdDelta)) {
         bool isReader     = (diff > 18);
         const char* lbl   = isReader ? "READER NFC" : "TAG NFC 13M";
@@ -2469,13 +2539,19 @@ void SensorManager::updateGnssL1(uint32_t nowMs) {
         uint8_t totalSv = max(fixSats, _env.gnssInView);
         bool    hasFix  = _gps.location.isValid() && (_gps.location.age() < 4000);
         bool    hasUtc  = _gps.date.isValid() && _gps.time.isValid() && (_gps.date.year() >= 2024);
+        double  altM    = _gps.altitude.isValid() ? _gps.altitude.meters() : 0.0;
+        double  hdopVal = _gps.hdop.isValid()     ? _gps.hdop.hdop()       : 0.0;
 
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
         _env.gnssSats = fixSats;
         _env.gnssFix  = hasFix;
         if (hasFix) {
-            _env.gnssLat = _gps.location.lat();
-            _env.gnssLon = _gps.location.lng();
+            _env.gnssLat  = _gps.location.lat();
+            _env.gnssLon  = _gps.location.lng();
+            _env.gnssAltM = static_cast<float>(altM);
+            _env.gnssAccM = (hdopVal > 0.1)
+                                ? constrain(static_cast<float>(hdopVal) * 4.5f, 2.5f, 60.0f)
+                                : ((fixSats >= 7) ? 5.0f : 10.0f);
         }
         if (hasUtc) {
             _env.gnssTimeValid = true;
@@ -2500,6 +2576,11 @@ void SensorManager::updateGnssL1(uint32_t nowMs) {
                                addrBuf, hasFix ? "NMEA L1 Fix" : "NMEA L1 Sky", "1575.4MHz",
                                1575.42f, false, pseudoDbm, static_cast<float>(totalSv),
                                _filt.radarMaxRangeM * 0.92f, false, 32, 1, false, nowMs);
+            if (_filt.activeDomain == SignalDomain::GNSS_L1) {
+                uint8_t l1Amp = static_cast<uint8_t>(constrain(static_cast<int>(totalSv) * 7 + (hasFix ? 24 : 8), 10, 100));
+                _env.spectrumBins[15] = max(_env.spectrumBins[15], l1Amp);
+                _env.spectrumBins[16] = max(_env.spectrumBins[16], l1Amp);
+            }
         }
         if (_stateMutex) xSemaphoreGive(_stateMutex);
     }
@@ -2533,6 +2614,11 @@ void SensorManager::updateMicrowave24G(uint32_t nowMs) {
                                        addrBuf, "FMCW 24GHz", "24.12GHz",
                                        24125.0f, false, eqDbm, static_cast<float>(energy),
                                        distM, true, 24, 1, false, nowMs);
+                    if (_filt.activeDomain == SignalDomain::MW_24G) {
+                        int gateBin = constrain(static_cast<int>(distCm) / 20, 0, 31);
+                        uint8_t rAmp = static_cast<uint8_t>(constrain(static_cast<int>(energy), 10, 100));
+                        _env.spectrumBins[gateBin] = max(_env.spectrumBins[gateBin], rAmp);
+                    }
                     if (_stateMutex) xSemaphoreGive(_stateMutex);
                 }
             }
@@ -2545,8 +2631,8 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
     if (nowMs - _lastOpticalMs < 110) return;
     _lastOpticalMs = nowMs;
 
-    // Emit non-blocking RMT 38 kHz 940 nm test burst on onboard G44 AND Unit IR U002 G2 when enabled
-    if (_mods.irBeaconTxEnabled) {
+    // Emit non-blocking RMT 38 kHz 940 nm test burst on onboard G44 AND Unit IR U002 G2 (muted in Blackout)
+    if (_mods.irBeaconTxEnabled && !_mods.blackoutMode) {
         bool useU002Tx = _mods.extIrTxG2Available;
         portENTER_CRITICAL(&g_irMux);
         g_irIgnoreUntilUs = micros() + 7500u; // Mask local PCB LED crosstalk during hardware TX burst
@@ -2645,6 +2731,11 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
                 upsertSourceLocked(0x09405A00u, SignalDomain::INFRARED, "TERMICO IR", true,
                                    "STHS34PF80 0x5A", "Thermal FIR", "9.5um FIR",
                                    9500.0f, true, eqDbm, static_cast<float>(presence), distM, true, 16, 1, false, nowMs);
+                if (_filt.activeDomain == SignalDomain::INFRARED) {
+                    uint8_t amp = static_cast<uint8_t>(constrain(static_cast<int>(norm * 100.0f), 10, 100));
+                    _env.spectrumBins[24] = max(_env.spectrumBins[24], amp);
+                    _env.spectrumBins[25] = max(_env.spectrumBins[25], amp);
+                }
                 if (_stateMutex) xSemaphoreGive(_stateMutex);
             }
         }
@@ -2661,6 +2752,11 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
                 upsertSourceLocked(0x09402900u, SignalDomain::INFRARED, "LASER ToF", true,
                                    "VL53L0X 0x29", "Laser ToF", "940nm ToF",
                                    940.0f, true, eqDbm, static_cast<float>(distMm), distM, true, 16, 1, false, nowMs);
+                if (_filt.activeDomain == SignalDomain::INFRARED) {
+                    uint8_t amp = static_cast<uint8_t>(constrain(100 - static_cast<int>(distMm / 22u), 12, 100));
+                    _env.spectrumBins[10] = max(_env.spectrumBins[10], amp);
+                    _env.spectrumBins[11] = max(_env.spectrumBins[11], amp);
+                }
                 if (_stateMutex) xSemaphoreGive(_stateMutex);
             }
             writeI2CReg(AdvPins::I2CAddr::VL53L0X_TOF, 0x00, 0x01, _tofOnExI2C);
@@ -2696,6 +2792,11 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
 
         if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
         _env.uvIndex = uvi;
+        if (_filt.activeDomain == SignalDomain::ULTRAVIOLET && uvi >= 0.05f) {
+            uint8_t uvAmp = static_cast<uint8_t>(constrain(static_cast<int>(uvi * 12.0f) + 8, 8, 100));
+            _env.spectrumBins[11] = max(_env.spectrumBins[11], uvAmp);
+            _env.spectrumBins[12] = max(_env.spectrumBins[12], uvAmp);
+        }
         if (uvi >= 0.15f) {
             float distM = constrain(1.8f / sqrtf(uvi + 0.1f), 0.10f, 12.0f);
             float eqDbm = constrain(-78.0f + uvi * 7.5f, -80.0f, -25.0f);
@@ -2708,7 +2809,7 @@ void SensorManager::updateInfraredAndUv(uint32_t nowMs) {
 }
 
 void SensorManager::updateAcousticMic(uint32_t nowMs) {
-    if (!_mods.acousticMicEnabled || !_mods.micOnline || _mods.audioClickEnabled) return;
+    if (!_mods.acousticMicEnabled || !_mods.micOnline || (_mods.audioClickEnabled && !_mods.blackoutMode)) return;
     if (!M5.Mic.isRunning()) return;
     if (nowMs - _lastAcousticMs < 95) return;
 
@@ -2953,7 +3054,8 @@ void SensorManager::requestSdDumpNow() {
     _pendingSdManualDump = true;
 }
 
-bool SensorManager::consumeSdDumpResult(bool& outSuccess, uint16_t& outSessionId, uint16_t& outUniqueCount) {
+bool SensorManager::consumeSdDumpResult(bool& outSuccess, uint16_t& outSessionId,
+                                        uint16_t& outUniqueCount, bool& outGeoExported) {
     bool ready = false;
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     if (_sdDumpResultReady) {
@@ -2961,6 +3063,7 @@ bool SensorManager::consumeSdDumpResult(bool& outSuccess, uint16_t& outSessionId
         outSuccess         = _sdDumpResultOk;
         outSessionId       = _env.sdSessionId;
         outUniqueCount     = _env.sdUniqueSources;
+        outGeoExported     = _sdLogger.isGeoExportActive();
         _sdDumpResultReady = false;
     }
     if (_stateMutex) xSemaphoreGive(_stateMutex);
@@ -2995,7 +3098,7 @@ bool SensorManager::isDomainScannable(SignalDomain d) const {
         case SignalDomain::MW_24G:      return _mods.extMw24gEnabled;
         case SignalDomain::INFRARED:    return _mods.extIrRxEnabled;
         case SignalDomain::ULTRAVIOLET: return _mods.extUvEnabled && (_mods.extUvI2cOnline || _mods.extUvAnalogEnabled);
-        case SignalDomain::ACOUSTIC:    return _mods.acousticMicEnabled && _mods.micOnline && !_mods.audioClickEnabled;
+        case SignalDomain::ACOUSTIC:    return _mods.acousticMicEnabled && _mods.micOnline && (!_mods.audioClickEnabled || _mods.blackoutMode);
         default:                        return false;
     }
 }
@@ -3155,9 +3258,37 @@ uint8_t SensorManager::cycleBrightness() {
     return UiTheme::kBrightnessLevels[idx];
 }
 
+bool SensorManager::toggleWaterfallExpanded() {
+    bool expanded = false;
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    _filt.waterfallExpanded = !_filt.waterfallExpanded;
+    expanded                = _filt.waterfallExpanded;
+    markPrefsDirty();
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
+    return expanded;
+}
+
 void SensorManager::setScanPaused(bool paused) {
     if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
     _mods.scanPaused = paused;
+    if (_stateMutex) xSemaphoreGive(_stateMutex);
+    _pendingWifiSync  = true;
+    _pendingBleSync   = true;
+    _pendingAudioSync = true;
+}
+
+void SensorManager::setBlackoutMode(bool enabled) {
+    if (_stateMutex) xSemaphoreTake(_stateMutex, portMAX_DELAY);
+    _mods.blackoutMode = enabled;
+    if (enabled && _mods.scanPaused) {
+        // Ensure Core 0 acquisition + SD logging are active while in Pocket Logger mode
+        _mods.scanPaused = false;
+    }
+    if (!enabled) {
+        _lastImuMs    = 0;
+        _stillStartMs = 0;
+    }
+    syncActiveDomain();
     if (_stateMutex) xSemaphoreGive(_stateMutex);
     _pendingWifiSync  = true;
     _pendingBleSync   = true;

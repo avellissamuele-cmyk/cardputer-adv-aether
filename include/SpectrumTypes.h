@@ -87,7 +87,19 @@ enum class UvSensorModel : uint8_t {
     GUVA_ANALOG
 };
 
-// Centralized display & CSV strings shared between MinimalUI and SdLogger
+// WiGLE CSV v1.4 wireless authentication / radio classification
+enum class WigleAuthType : uint8_t {
+    NONE          = 0, // Client station (Probe Req / STA) or non-WiGLE domain
+    WIFI_OPEN     = 1, // [ESS]
+    WIFI_WEP      = 2, // [WEP][ESS]
+    WIFI_WPA_PSK  = 3, // [WPA-PSK-CCMP+TKIP][ESS]
+    WIFI_WPA2_PSK = 4, // [WPA2-PSK-CCMP][ESS]
+    WIFI_WPA3_SAE = 5, // [WPA3-SAE-CCMP][ESS]
+    WIFI_WPA2_ENT = 6, // [WPA2-EAP-CCMP][ESS]
+    BLE_ADV       = 7  // [BLE] (Type = BLE)
+};
+
+// Centralized display, GIS & CSV strings shared between MinimalUI and SdLogger
 namespace SpectrumNames {
 
 inline const char* domainShort(SignalDomain d) {
@@ -116,6 +128,48 @@ inline const char* domainFullTitle(SignalDomain d) {
         case SignalDomain::ULTRAVIOLET: return "ULTRAVIOLETTO UVA/UVB";
         case SignalDomain::ACOUSTIC:    return "ACUSTICO & ULTRASUONI MEMS (ES8311)";
         default:                        return "ALTRO";
+    }
+}
+
+inline const char* domainHexColor(SignalDomain d) {
+    switch (d) {
+        case SignalDomain::SUB_GHZ:     return "#38bdf8";
+        case SignalDomain::NFC_HF:      return "#2dd4bf";
+        case SignalDomain::GNSS_L1:     return "#60a5fa";
+        case SignalDomain::MW_2G4:      return "#34d399";
+        case SignalDomain::MW_24G:      return "#a3e635";
+        case SignalDomain::INFRARED:    return "#fb923c";
+        case SignalDomain::ULTRAVIOLET: return "#c084fc";
+        case SignalDomain::ACOUSTIC:    return "#f472b6";
+        default:                        return "#e2e8f0";
+    }
+}
+
+// KML 2.2 uses 32-bit hex in AABBGGRR byte order
+inline const char* domainKmlColor(SignalDomain d) {
+    switch (d) {
+        case SignalDomain::SUB_GHZ:     return "fff8bd38";
+        case SignalDomain::NFC_HF:      return "ffbfd42d";
+        case SignalDomain::GNSS_L1:     return "fffaa560";
+        case SignalDomain::MW_2G4:      return "ff99d334";
+        case SignalDomain::MW_24G:      return "ff35e6a3";
+        case SignalDomain::INFRARED:    return "ff3c92fb";
+        case SignalDomain::ULTRAVIOLET: return "fffc84c0";
+        case SignalDomain::ACOUSTIC:    return "ffb672f4";
+        default:                        return "fff0e8e2";
+    }
+}
+
+inline const char* wigleAuth(WigleAuthType a) {
+    switch (a) {
+        case WigleAuthType::WIFI_OPEN:     return "[ESS]";
+        case WigleAuthType::WIFI_WEP:      return "[WEP][ESS]";
+        case WigleAuthType::WIFI_WPA_PSK:  return "[WPA-PSK-CCMP+TKIP][ESS]";
+        case WigleAuthType::WIFI_WPA2_PSK: return "[WPA2-PSK-CCMP][ESS]";
+        case WigleAuthType::WIFI_WPA3_SAE: return "[WPA3-SAE-CCMP][ESS]";
+        case WigleAuthType::WIFI_WPA2_ENT: return "[WPA2-EAP-CCMP][ESS]";
+        case WigleAuthType::BLE_ADV:       return "[BLE]";
+        default:                           return "";
     }
 }
 
@@ -199,14 +253,16 @@ struct ModuleConfig {
     bool          extUvAnalogEnabled = false;
     UvSensorModel uvModel            = UvSensorModel::NONE;
 
-    // Acquisition hold state (toggle with 'S')
+    // Acquisition hold ('S') & low-power Blackout / Pocket Logger ('K') states
     bool scanPaused             = false;
+    bool blackoutMode           = false;
 };
 
-// User-tunable frequency, channel, squelch, homing & propagation filter settings
+// User-tunable frequency, channel, squelch, waterfall, homing & propagation filter settings
 struct FilterConfig {
     SignalDomain   activeDomain      = SignalDomain::ALL;
     SourceSortMode sortMode          = SourceSortMode::DISTANCE;
+    bool           waterfallExpanded = false; // 'T' in 2:SPETTRO: Split (22 rows) vs Full (48 rows)
 
     // Sub-GHz tuning (300.0 - 928.0 MHz)
     SubGhzPreset subGhzPreset        = SubGhzPreset::BAND_868;
@@ -243,10 +299,12 @@ struct SignalSource {
     static constexpr uint8_t NUM_SECTORS = 16; // 16 x 22.5 deg = 360 deg
     static constexpr uint8_t HISTORY_LEN = 24; // 24 historical RSSI samples for trend sparkline
 
-    bool         active                   = false;
-    bool         labelLocked              = false; // Preserves learned SSID / BLE name against generic frames
-    uint32_t     uid                      = 0;
-    SignalDomain domain                   = SignalDomain::MW_2G4;
+    bool          active                  = false;
+    bool          labelLocked             = false; // Preserves learned SSID / BLE name against generic frames
+    uint32_t      uid                     = 0;
+    SignalDomain  domain                  = SignalDomain::MW_2G4;
+    WigleAuthType wigleAuth               = WigleAuthType::NONE;
+    uint8_t       channel                 = 0;
 
     // Rich identity & protocol descriptors
     char         label[22]                = {0};   // Full SSID, BLE name, "IR U002 NEC", "ESP-NOW", etc.
@@ -296,6 +354,8 @@ struct EnvironmentState {
     bool               imuCalibrating    = false;  // Non-blocking runtime IMU tare active
     double             gnssLat           = 0.0;
     double             gnssLon           = 0.0;
+    float              gnssAltM          = 0.0f;   // GNSS altitude MSL in meters
+    float              gnssAccM          = 10.0f;  // Estimated horizontal accuracy in meters (from HDOP)
     char               gnssUtc[28]       = {0};    // "YYYY-MM-DD HH:MM:SS" when GNSS date/time valid
     float              uvIndex           = 0.0f;
     float              acousticDb        = -90.0f;
@@ -305,10 +365,11 @@ struct EnvironmentState {
     uint8_t            nfcBaselineAmp    = 0;
     uint8_t            nfcLiveAmp        = 0;
 
-    // microSD Logger live statistics & runtime system diagnostics
+    // microSD Logger live statistics, GIS/WiGLE export counts & runtime system diagnostics
     uint16_t           sdSessionId       = 0;      // Active session number (SESS_0001..9999)
     uint32_t           sdLoggedRows      = 0;      // Total rows written to SESS_XXXX_TIMELINE.csv
     uint16_t           sdUniqueSources   = 0;      // Unique sources archived in session catalog
+    uint16_t           sdGeoPoints       = 0;      // Geolocated emitters in GeoJSON / KML / WiGLE
     uint32_t           sdLastWriteMs     = 0;      // Timestamp of latest SD flush (for UI pulse)
     uint16_t           freeHeapKb        = 0;      // Live ESP.getFreeHeap() / 1024
     uint16_t           core0StackFreeB   = 0;      // Free stack high-water mark of AetherRF_C0
